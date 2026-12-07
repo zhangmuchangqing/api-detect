@@ -1,0 +1,77 @@
+{
+  "name": "dsh-api-detect",
+  "description": "API 检测 — 贴一个 API 地址和 Key，30 秒内告诉你它能不能用、AI 模型响应快不快。",
+  "version": "1.0.3",
+  "icon": "./icon.svg",
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "icon.svg",
+    "screenshots.json",
+    "docs/verified-provider.md"
+  ],
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./icon.svg": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "openai-compatible",
+    "api",
+    "health-check",
+    "benchmark",
+    "latency"
+  ],
+  "scripts": {
+    "test": "node tests/run_tests.js && node tests/run_client_tests.mjs && node tests/run_route_tests.js && node tests/run_registration_tests.mjs && node tests/run_registration_client_tests.mjs && node tests/run_provider_host_tests.mjs",
+    "test:probe": "node tests/run_tests.js",
+    "test:client": "node tests/run_client_tests.mjs",
+    "test:route": "node tests/run_route_tests.js",
+    "check:providers": "node tests/check_providers.mjs",
+    "check:providers:online": "node tests/check_providers.mjs --online"
+  },
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.3.0-0"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.3.0-0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhangmuchangqing/api-detect.git"
+  },
+  "homepage": "https://github.com/zhangmuchangqing/api-detect#readme",
+  "bugs": {
+    "url": "https://github.com/zhangmuchangqing/api-detect/issues"
+  },
+  "author": "zhangmuchangqing",
+  "license": "MIT"
+}
