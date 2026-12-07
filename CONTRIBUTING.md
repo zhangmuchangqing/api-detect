@@ -36,7 +36,7 @@ node tests/run_provider_host_tests.mjs        # Host 适配、并发、部分失
 
 | 你改了什么 | 至少要跑 |
 |---|---|
-| `lib/index.js` | 三个都跑 |
+| `lib/index.js` / `lib/probe-core.js` | 三个都跑（probe-core 是从 index 拆出的探测引擎，测试仍经 index 入口） |
 | `lib/client.js` | `run_client_tests.mjs` + `run_tests.js` |
 | `PRESETS` | **`run_client_tests.mjs`**（另外两个看不到它） |
 | 路由 / 安全栅栏 | `run_route_tests.js` |
