@@ -236,6 +236,27 @@ try {
 		check("未进入速度阶段", result.stages.speed === null);
 	}
 	{
+		// A public model listing proves discovery, not permission to chat.
+		const listingOnly = http.createServer((req, res) => {
+			req.resume();
+			res.writeHead(req.url.endsWith("/models") ? 200 : 401, { "content-type": "application/json" });
+			res.end(JSON.stringify(req.url.endsWith("/models")
+				? { data: [{ id: "listed-model" }] }
+				: { error: { message: "Invalid API key" } }));
+		});
+		await new Promise((resolve) => listingOnly.listen(0, "127.0.0.1", resolve));
+		try {
+			const { result } = await silentProbe({ base: `http://127.0.0.1:${listingOnly.address().port}/v1`, rounds: 1 });
+			check("公开模型列表不代表聊天已鉴权", result.stages.auth.ok && result.stages.sample.status === 401);
+			check("聊天401标题不再声称Key有效", result.verdict.headline.includes("鉴权失败") && !result.verdict.headline.includes("Key 有效"), result.verdict.headline);
+			check("聊天401保留Key无效诊断", result.verdict.level === "bad" && result.verdict.reasons.includes("Key 无效"), JSON.stringify(result.verdict));
+			check("聊天401不进入测速", result.stages.speed === null);
+		} finally {
+			listingOnly.closeAllConnections?.();
+			await new Promise((resolve) => listingOnly.close(resolve));
+		}
+	}
+	{
 		// A bare host is auto-completed by normBase() at the route entry
 		// (lib/index.js), so "missing /v1" is not reachable through the HTTP API —
 		// the guard exists for direct diagnose() callers. This case asserts the
