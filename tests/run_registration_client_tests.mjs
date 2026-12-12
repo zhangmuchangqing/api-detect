@@ -35,8 +35,9 @@ function harness(options = {}) {
 		async fetch(url, init) {
 			const body = JSON.parse(init.body); calls.push({ url, body, signal: init.signal });
 			if (url.endsWith("/probe")) {
+				if (options.response) return options.response;
 				const data = options.probe ? await options.probe(body) : result();
-				return { ok: true, body: null, text: async () => JSON.stringify({ type: "result", result: data }) + "\n" };
+				return { ok: true, body: null, text: async () => [...(options.events ?? []), { type: "result", result: data }].map((event) => JSON.stringify(event) + "\n").join("") };
 			}
 			assert.equal(url, "api/dsh-api-detect/registration");
 			if (options.request) { const custom = await options.request(body); if (custom !== undefined) return custom; }
@@ -228,4 +229,91 @@ await test("all registration strings and error codes exist in both dictionaries"
 	assert.deepEqual([...dictionaries.zh.keys()].sort(), [...dictionaries.en.keys()].sort()); assert.ok(dictionaries.en.size > 40);
 	for (const code of ["host-unsupported", "forbidden", "profile-changed", "expired", "invalid-result", "parameters-changed", "unsupported-protocol", "unsupported-auth", "unsupported-proxy", "unsupported-tls", "invalid-id", "invalid-name", "provider-conflict", "credential-failed", "credential-retained", "config-failed", "unknown", "refresh-failed", "busy"]) assert.ok(dictionaries.en.has(`reg.error.${code}`), code);
 });
+
+const nodeText = (node) => node == null ? "" : typeof node === "object" ? node.children.map(nodeText).join("") : String(node);
+await test("workbench renders all three real metrics and one copy/reset action", async () => {
+	const h = harness({ probe: () => ({ ...result(), metrics: { ttftMedian: 2260, tpsMedian: 920, successRate: 0.6, successes: 3, attempts: 5 } }) });
+	await h.ready();
+	const metrics = h.nodes().filter((n) => n.props.className === "dshap-metric");
+	assert.equal(metrics.length, 3); assert.ok(nodeText(metrics[0]).includes("2.26 s"));
+	assert.ok(nodeText(metrics[1]).includes("920.0")); assert.ok(nodeText(metrics[2]).includes("60%"));
+	for (const label of ["复制报告", "清空结果", "开始检测"]) assert.equal(h.nodes().filter((n) => n.type === "button" && nodeText(n) === label).length, 1, label);
+});
+await test("DNS failure retains check details and marks unreached stages not run", async () => {
+	const checks = [{ type: "check", label: "域名解析", status: "fail", detail: "DNS lookup failed", ms: 0 }, { type: "check", label: "端口连通", status: "skip", detail: "DNS failed, skipped", ms: null }];
+	const h = harness({ events: [{ type: "stage", stage: "network" }, ...checks], probe: () => ({ ok: false, verdict: { level: "bad", headline: "DNS failed" }, stages: { network: { ok: false, checks } } }) });
+	await h.ready();
+	const details = h.nodes().find((n) => n.type === "details" && n.props.className === "dshap-diagnostics");
+	assert.ok(details); assert.ok(nodeText(details).includes("DNS lookup failed")); assert.ok(nodeText(details).includes("DNS failed, skipped"));
+	const steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
+	assert.equal(steps.length, 4); assert.ok(nodeText(steps[0]).includes("需关注"));
+	assert.ok(steps.slice(1).every((step) => nodeText(step).includes("未执行")));
+});
+await test("live dialogue stage is running until its sample arrives and failed samples are not done", async () => {
+	const gate = deferred(); let reads = 0;
+	const encode = (events) => Buffer.from(events.map((event) => JSON.stringify(event) + "\n").join(""));
+	const h = harness({ response: { ok: true, body: { getReader: () => ({ read: async () => {
+		if (reads++ === 0) return { done: false, value: encode(["network", "auth", "probe"].map((stage) => ({ type: "stage", stage }))) };
+		if (reads === 2) return gate.promise;
+		return { done: true };
+	} }) } } });
+	await h.flush(); h.change(h.field("API 地址"), "https://example.test/v1"); h.change(h.field("API Key"), "sample-key");
+	const pending = h.button("开始检测").props.onClick(); await h.flush();
+	let steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
+	assert.equal(steps.length, 4); assert.ok(nodeText(steps[2]).includes("进行中")); assert.equal(steps[2].props["aria-current"], "step");
+	gate.resolve({ done: false, value: encode([{ type: "sample", ok: false, error: "timeout", totalMs: 1000 }, { type: "result", result: { ok: false, verdict: { level: "bad", headline: "Timeout" }, stages: { sample: { ok: false } } } }]) });
+	await pending; h.render(); steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
+	assert.ok(nodeText(steps[2]).includes("需关注")); assert.ok(nodeText(steps[3]).includes("未执行"));
+});
+await test("live stability stage waits for metrics and partial success is review", async () => {
+	const gate = deferred(); let reads = 0;
+	const encode = (events) => Buffer.from(events.map((event) => JSON.stringify(event) + "\n").join(""));
+	const metrics = { type: "metrics", successRate: 0.6, successes: 3, attempts: 5, ttftMedian: 12, tpsMedian: 20 };
+	const h = harness({ response: { ok: true, body: { getReader: () => ({ read: async () => {
+		if (reads++ === 0) return { done: false, value: encode([{ type: "stage", stage: "probe" }, { type: "sample", ok: true, totalMs: 50 }, { type: "stage", stage: "speed" }]) };
+		if (reads === 2) return gate.promise;
+		return { done: true };
+	} }) } } });
+	await h.flush(); h.change(h.field("API 地址"), "https://example.test/v1"); h.change(h.field("API Key"), "sample-key");
+	const pending = h.button("开始检测").props.onClick(); await h.flush();
+	let steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
+	assert.ok(nodeText(steps[3]).includes("进行中"));
+	gate.resolve({ done: false, value: encode([metrics, { type: "result", result: { ok: false, metrics, verdict: { level: "bad", headline: "Unstable" } } }]) });
+	await pending; h.render(); steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
+	assert.ok(nodeText(steps[3]).includes("需关注"));
+});
+
+for (const ok of [false, true]) await test(`final dialogue result remains authoritative without a sample event (${ok ? "success" : "failure"})`, async () => {
+	const h = harness({
+		events: ["network", "auth", "probe"].map((stage) => ({ type: "stage", stage })),
+		probe: () => ({ ok, verdict: { level: ok ? "good" : "bad", headline: "Final result" }, stages: { sample: { ok, totalMs: 500 } } }),
+	});
+	await h.ready();
+	const steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
+	assert.equal(steps.length, 4);
+	assert.ok(nodeText(steps[2]).includes(ok ? "完成" : "需关注"));
+	assert.ok(nodeText(steps[2]).includes("500 ms"));
+	assert.ok(nodeText(steps[3]).includes("未执行"));
+});
+
+await test("English metrics, protocol choices and copied report labels use the active locale", async () => {
+	const h = harness({ lang: "en", probe: () => ({ ...result(), metrics: { tpsMedian: 20, successRate: 1, successes: 1, attempts: 1 } }) });
+	let report;
+	h.sandbox.navigator = { clipboard: { async writeText(value) { report = value; } } };
+	await h.flush();
+	h.change(h.field("API address"), "https://example.test/v1");
+	h.change(h.field("API key"), "test-key");
+	await h.button("Run check").props.onClick(); h.render();
+	const metric = h.nodes().find((n) => n.props.className === "dshap-metric" && nodeText(n).includes("Output speed"));
+	assert.ok(nodeText(metric).includes("20.0 chars/s"));
+	const protocols = h.nodes(h.field("Protocol")).filter((n) => n.type === "option").map(nodeText);
+	assert.deepEqual(protocols, ["OpenAI-compatible (most providers)", "Anthropic native", "Google Gemini native"]);
+	await h.button("Copy report").props.onClick();
+	assert.ok(report.includes("Request phase: Conversation test not run"));
+	assert.ok(report.includes("Tested model: (undetermined)"));
+	assert.ok(report.includes("Request diagnosis: None"));
+	assert.ok(!report.includes("测试用的模型"));
+	assert.ok(!report.includes("test-key"));
+});
+
 console.log(`All ${cases} registration client cases passed.`);
