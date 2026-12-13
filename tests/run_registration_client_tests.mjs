@@ -661,6 +661,35 @@ await test("failed refresh keeps prior connection results; changing proxy drops 
 	h.field("模型名称").props.onClick(); h.render(); assert.deepEqual(optionsOf(h).map(nodeText), ["first"]);
 	h.change(h.field("代理地址"), "http://localhost:8080"); assert.equal(optionsOf(h).length, 0); assert.ok(!h.text().includes("上次成功获取"));
 });
+await test("provider logos precede labels and follow selection through search and reset", async () => {
+	const h = harness(); await h.flush();
+	const provider = () => h.input("dshap-provider");
+	const selectedIcon = () => h.nodes().find((n) => n.children.includes(provider())).children[0];
+	const cloud = selectedIcon().children[0].props.d;
+	provider().props.onClick(); h.render();
+	const options = optionsOf(h);
+	for (const option of options) {
+		const [icon, label] = option.children;
+		assert.equal(icon.type, "svg"); assert.equal(icon.props["aria-hidden"], "true");
+		assert.equal(label.type, "span");
+		if (nodeText(label).startsWith("自定义")) assert.equal(icon.children[0].props.d, cloud);
+		else if (nodeText(label).startsWith("llama.cpp")) assert.notEqual(icon.children[0].props.d, cloud);
+		else assert.ok(icon.props["data-brand"], nodeText(label));
+	}
+	h.change(provider(), "DeepSeek");
+	assert.deepEqual(optionsOf(h).map((n) => n.children[0].props["data-brand"]), ["deepseek", "deepseek"]);
+	optionsOf(h)[1].props.onClick(); h.render();
+	assert.equal(selectedIcon().props["data-brand"], "deepseek");
+	h.change(provider(), "百川"); provider().props.onKeyDown({ key: "Enter", preventDefault() {} }); h.render();
+	assert.equal(selectedIcon().props["data-brand"], "baichuan");
+	provider().props.onClick(); h.render();
+	for (const logo of h.nodes().filter((n) => n.props["data-brand"])) {
+		assert.equal(logo.props.fill, "currentColor");
+		assert.ok(logo.children.length && logo.children.every((n) => n.type === "path" && n.props.d && !n.props.fill && !n.props.fillOpacity));
+	}
+	optionsOf(h).at(-1).props.onClick(); h.render();
+	assert.equal(selectedIcon().children[0].props.d, cloud);
+});
 await test("changing provider requires confirmation, clears the key and model, and editing model preserves provider", async () => {
 	let accept = false;
 	const h = await configured({ confirm: () => accept }); h.change(h.field("模型名称"), "custom-id");
