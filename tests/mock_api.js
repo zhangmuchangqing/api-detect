@@ -42,9 +42,13 @@ function chatBody(model, stream) {
 	return { status: 200 };
 }
 
-export function startMockApi(port = 0) {
+export function startMockApi(port = 0, onRequest) {
+	const calls = { models: 0, chat: 0 };
 	const server = http.createServer(async (req, res) => {
 		const url = new URL(req.url, "http://localhost");
+		if (url.pathname === "/v1/models") calls.models++;
+		else calls.chat++;
+		if (onRequest?.(req, res, url, calls)) return;
 
 		if (url.pathname === "/v1/models") {
 			const auth = req.headers.authorization || "";
@@ -168,6 +172,7 @@ export function startMockApi(port = 0) {
 			resolve({
 				server,
 				port: actual,
+				calls,
 				base: `http://127.0.0.1:${actual}/v1`,
 				close: () => new Promise((done) => server.close(done)),
 			});

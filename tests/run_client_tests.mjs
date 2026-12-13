@@ -197,7 +197,7 @@ console.log("\n文案完整性");
 const dictBlocks = [...clientSrc.matchAll(/const (zh|en)\s*=\s*\{([\s\S]*?)\n\t*\};/g)];
 const dictKeys = {};
 for (const [, lang, body] of dictBlocks) {
-	dictKeys[lang] = new Set([...body.matchAll(/"([a-zA-Z][\w.]*)":/g)].map((m) => m[1]));
+	dictKeys[lang] = new Set([...body.matchAll(/"([a-zA-Z][\w.-]*)":/g)].map((m) => m[1]));
 }
 check("找到 zh 与 en 两份字典", Boolean(dictKeys.zh) && Boolean(dictKeys.en), Object.keys(dictKeys).join(", "));
 const usedKeys = [...new Set([...clientSrc.matchAll(/\btt\("([^"]+)"/g)].map((m) => m[1]))];
@@ -301,7 +301,7 @@ console.log("\n模型名引导");
 
 	// Leaving it blank is now the RECOMMENDED path: it triggers the live /models
 	// lookup, which is the only source that cannot be stale.
-	check("引导用户留空以触发自动探测", /"form\.model\.help": "留空即可/.test(clientSrc));
+	check("引导用户留空以触发自动探测", /"form\.model\.help": "可手动输入或从列表选择，留空自动选择。"/.test(clientSrc));
 	check("说明自动挑选模型时不是自己指定的", clientSrc.includes('tt("model.auto")'));
 	check("拼错提示有专门样式", clientSrc.includes(".dshap-warn{"));
 	check("模型名芯片可点击", /dshap-chip-btn/.test(clientSrc) && /onClick: \(\) => set\("model",/.test(clientSrc));

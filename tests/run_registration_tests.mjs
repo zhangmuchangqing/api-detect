@@ -17,9 +17,12 @@ function fixture(overrides = {}) {
 	const calls = [];
 	const host = {
 		authorize: (request) => request?.owner === true,
-		capabilities: () => ({ ok: true, available: true, profile: "test-profile", protocols: ["openai-completions"] }),
+		capabilities: () => ({ ok: true, available: true, prepare: true, profile: "test-profile", protocols: ["openai-completions"] }),
+		prepare: async () => ({ ok: true, suggested: { providerId: "gateway-example", displayName: "" } }),
 		unsupported: (c, scheme) => c.proxy ? "unsupported-proxy" : c.insecure ? "unsupported-tls" : scheme !== "bearer" ? "unsupported-auth" : undefined,
-		create: async (item) => { calls.push({ ...item }); return { ok: true, state: "saved", providerId: item.providerId, modelId: item.modelId, profile: item.profile, operationId: item.operationId }; },
+		create: async (item) => { calls.push({ action: "create", ...item }); return { ok: true, state: "saved", providerId: item.providerId, modelId: item.modelId, profile: item.profile, operationId: item.operationId }; },
+		append: async (item) => { calls.push({ action: "append", ...item }); return { ok: true, state: "saved", providerId: item.providerId, modelId: item.modelId, profile: item.profile, operationId: item.operationId }; },
+		prepareAppend: async () => ({ ok: true, candidates: [] }),
 		status: async () => ({ ok: true, state: "saved" }),
 		refresh: async () => ({ ok: true, state: "saved" }),
 		...overrides,
@@ -30,6 +33,188 @@ function fixture(overrides = {}) {
 	return { calls, host, vault, request, advance: (ms) => { time += ms; }, close: () => vault.dispose(), issue: (c = cfg, r = result, start) => vault.issue(request, c, r, start) };
 }
 const createBody = (token, overrides = {}) => ({ action: "create", token, operationId: randomUUID(), providerId: "company-gateway", displayName: " 公司网关 ", ...overrides });
+
+await test("prepare exposes only successful snapshot facts, ignores client fields and never consumes the token", async () => {
+	const prepared = [];
+	const f = fixture({ prepare: async (item) => { prepared.push(structuredClone(item)); return { ok: true, suggested: { providerId: "gateway-example", displayName: "" } }; } });
+	try {
+		const issued = await f.issue();
+		const body = { action: "prepare", token: issued.token, baseURL: "https://evil.example", protocol: "bad", key: "fake-key", modelId: "fake-model", profile: "wrong", providerId: "fake", displayName: "Fake" };
+		const expected = { ok: true, mode: "create-provider", snapshot: { profile: issued.profile, baseURL: issued.baseURL, protocol: issued.protocol, modelId: issued.modelId },
+			suggested: { providerId: "gateway-example", displayName: "" }, requiredFields: ["providerId", "displayName"], expiresAt: issued.expiresAt };
+		assert.deepEqual(await f.vault.handle(f.request, body), expected);
+		assert.deepEqual(await f.vault.handle(f.request, body), expected);
+		assert.deepEqual(prepared, [expected.snapshot, expected.snapshot]);
+		assert.equal(f.calls.length, 0);
+		assert(!JSON.stringify(expected).includes(cfg.key));
+		assert.equal((await f.vault.handle(f.request, createBody(issued.token))).state, "saved");
+		assert.equal(f.calls[0].key, cfg.key);
+	} finally { f.close(); }
+});
+await test("prepare rejects absent, failed, expired, invalidated and wrong-profile snapshots", async () => {
+	const f = fixture();
+	try {
+		for (const token of [undefined, "missing", "", {}, 12]) assert.equal((await f.vault.handle(f.request, { action: "prepare", token })).code, "expired");
+		const bad = await f.issue(cfg, { ...result, ok: false });
+		assert.equal((await f.vault.handle(f.request, { action: "prepare", token: bad.token })).code, "expired");
+		const invalidated = await f.issue();
+		await f.vault.handle(f.request, { action: "invalidate", token: invalidated.token });
+		assert.equal((await f.vault.handle(f.request, { action: "prepare", token: invalidated.token })).code, "expired");
+		const expired = await f.issue(); f.advance(15 * 60 * 1000);
+		assert.equal((await f.vault.handle(f.request, { action: "prepare", token: expired.token })).code, "expired");
+		const changed = await f.issue();
+		f.host.capabilities = () => ({ ok: true, prepare: true, profile: "another" });
+		assert.equal((await f.vault.handle(f.request, { action: "prepare", token: changed.token })).code, "profile-changed");
+		assert.equal(f.calls.length, 0);
+	} finally { f.close(); }
+});
+await test("prepare reports unsupported hosts and sanitized preparation failures without consuming ready snapshots", async () => {
+	const f = fixture();
+	try {
+		const { token } = await f.issue();
+		const capabilities = f.host.capabilities;
+		f.host.capabilities = () => ({ ...capabilities(), prepare: undefined });
+		assert.equal((await f.vault.handle(f.request, { action: "prepare", token })).code, "host-unsupported");
+		f.host.capabilities = capabilities;
+		f.host.prepare = async () => { throw Error(cfg.key); };
+		assert.deepEqual(await f.vault.handle(f.request, { action: "prepare", token }), { ok: false, state: "failed", code: "host-unsupported" });
+		f.host.prepare = async () => ({ ok: false, code: "host-unsupported" });
+		assert.equal((await f.vault.handle(f.request, { action: "prepare", token })).code, "host-unsupported");
+		assert.equal((await f.vault.handle(f.request, createBody(token))).state, "saved");
+	} finally { f.close(); }
+});
+await test("prepare never succeeds after async invalidation, expiry, profile change or permission loss", async () => {
+	for (const change of ["invalidate", "expire", "profile", "permission"]) {
+		let entered, finish;
+		const entering = new Promise((resolve) => { entered = resolve; });
+		const wait = new Promise((resolve) => { finish = resolve; });
+		const f = fixture({ prepare: async () => { entered(); await wait; return { ok: true, suggested: { providerId: "gateway-example" } }; } });
+		try {
+			const { token } = await f.issue();
+			const pending = f.vault.handle(f.request, { action: "prepare", token });
+			await entering;
+			if (change === "invalidate") await f.vault.handle(f.request, { action: "invalidate", token });
+			if (change === "expire") f.advance(15 * 60 * 1000);
+			if (change === "profile") f.host.capabilities = () => ({ ok: true, prepare: true, profile: "another" });
+			if (change === "permission") f.request.owner = false;
+			finish();
+			assert.equal((await pending).code, change === "profile" ? "profile-changed" : change === "permission" ? "forbidden" : "expired");
+			assert.equal(f.calls.length, 0);
+		} finally { finish(); f.close(); }
+	}
+});
+await test("prepare rechecks vault identity and expiry after its final asynchronous authorization", async () => {
+	for (const change of ["invalidate", "expire", "profile"]) {
+		let entered, finish, checks = 0;
+		const entering = new Promise((resolve) => { entered = resolve; });
+		const waiting = new Promise((resolve) => { finish = resolve; });
+		const f = fixture();
+		try {
+			const { token } = await f.issue();
+			f.host.authorize = async () => { if (++checks === 2) { entered(); await waiting; } return true; };
+			const pending = f.vault.handle(f.request, { action: "prepare", token });
+			await entering;
+			if (change === "invalidate") await f.vault.handle(f.request, { action: "invalidate", token });
+			else if (change === "profile") f.host.capabilities = () => ({ ok: true, prepare: true, profile: "another" });
+			else f.advance(15 * 60 * 1000);
+			finish(); assert.equal((await pending).code, change === "profile" ? "profile-changed" : "expired");
+		} finally { finish(); f.close(); }
+	}
+});
+await test("prepare refuses pending, saved and unknown snapshots, including a create racing preparation", async () => {
+	for (const state of ["pending", "saved", "unknown"]) {
+		let finish;
+		const f = fixture({ create: async () => state === "pending" ? new Promise((resolve) => { finish = () => resolve({ ok: true, state: "saved" }); }) : ({ ok: state === "saved", state }) });
+		try {
+			const { token } = await f.issue();
+			const created = f.vault.handle(f.request, createBody(token));
+			if (state === "pending") await new Promise((resolve) => setImmediate(resolve)); else await created;
+			assert.equal((await f.vault.handle(f.request, { action: "prepare", token })).code, "busy");
+			finish?.(); await created;
+		} finally { finish?.(); f.close(); }
+	}
+	let entered, finish;
+	const entering = new Promise((resolve) => { entered = resolve; });
+	const waiting = new Promise((resolve) => { finish = resolve; });
+	const f = fixture({ prepare: async () => { entered(); await waiting; return { ok: true, suggested: { providerId: "gateway-example" } }; } });
+	try {
+		const { token } = await f.issue();
+		const preparing = f.vault.handle(f.request, { action: "prepare", token });
+		await entering;
+		assert.equal((await f.vault.handle(f.request, createBody(token))).state, "saved");
+		finish(); assert.equal((await preparing).code, "busy");
+	} finally { finish(); f.close(); }
+});
+
+await test("prepare returns sanitized append candidates and already-present without exposing credentials", async () => {
+	const seen = [];
+	const candidates = [
+		{ providerId: "existing-one", displayName: " Existing one ", modelPresent: false, apiKeyEnv: "PRIVATE_REF" },
+		{ providerId: "existing-two", displayName: "Existing two", modelPresent: false },
+	];
+	const f = fixture({
+		capabilities: () => ({ ok: true, available: true, prepare: true, append: true, profile: "test-profile", protocols: ["openai-completions"] }),
+		prepareAppend: async (item) => { seen.push(structuredClone(item)); return { ok: true, candidates }; },
+	});
+	try {
+		const issued = await f.issue();
+		const out = await f.vault.handle(f.request, { action: "prepare", token: issued.token, key: "forged", baseURL: "https://evil.test" });
+		assert.equal(out.mode, "append-provider");
+		assert.deepEqual(out.candidates, [{ providerId: "existing-one", displayName: "Existing one", modelPresent: false }, { providerId: "existing-two", displayName: "Existing two", modelPresent: false }]);
+		assert.deepEqual(out.requiredFields, ["providerId"]);
+		assert(!JSON.stringify(out).includes(cfg.key)); assert(!JSON.stringify(out).includes("PRIVATE_REF"));
+		assert.equal(seen[0].key, cfg.key); assert.equal(seen[0].scheme, "bearer");
+		candidates[0].modelPresent = true;
+		const duplicate = await f.vault.handle(f.request, { action: "prepare", token: issued.token });
+		assert.equal(duplicate.mode, "already-present"); assert.deepEqual(duplicate.requiredFields, []);
+		assert.equal(f.calls.length, 0);
+	} finally { f.close(); }
+});
+
+await test("append uses only the verified snapshot and target id, never client connection or display fields", async () => {
+	const f = fixture({ capabilities: () => ({ ok: true, available: true, prepare: true, append: true, profile: "test-profile", protocols: ["openai-completions"] }) });
+	try {
+		const issued = await f.issue();
+		const operationId = randomUUID();
+		const out = await f.vault.handle(f.request, { action: "append", token: issued.token, operationId, providerId: "existing-one",
+			displayName: "Forged name", baseURL: "https://evil.test", protocol: "bad", modelId: "untested", key: "forged", profile: "wrong" });
+		assert.equal(out.state, "saved"); assert.equal(f.calls.length, 1);
+		assert.equal(f.calls[0].action, "append"); assert.equal(f.calls[0].providerId, "existing-one");
+		assert.equal(f.calls[0].key, cfg.key); assert.equal(f.calls[0].baseURL, cfg.base); assert.equal(f.calls[0].modelId, result.stages.model);
+		assert.equal(Object.hasOwn(f.calls[0], "displayName"), false); assert(!JSON.stringify(out).includes(cfg.key));
+	} finally { f.close(); }
+});
+
+await test("append retries stay single flight and reject a different target or second operation", async () => {
+	let release, writes = 0;
+	const f = fixture({
+		capabilities: () => ({ ok: true, available: true, prepare: true, append: true, profile: "test-profile", protocols: ["openai-completions"] }),
+		append: (item) => { writes++; return new Promise((resolve) => { release = () => resolve({ ok: true, state: "saved", providerId: item.providerId, modelId: item.modelId, operationId: item.operationId }); }); },
+	});
+	try {
+		const { token } = await f.issue(); const operationId = randomUUID();
+		const body = { action: "append", token, operationId, providerId: "existing-one" };
+		const first = f.vault.handle(f.request, body); await new Promise((resolve) => setImmediate(resolve));
+		assert.equal((await f.vault.handle(f.request, body)).state, "pending");
+		assert.equal((await f.vault.handle(f.request, { ...body, providerId: "other" })).code, "busy");
+		release(); assert.equal((await first).state, "saved");
+		assert.equal((await f.vault.handle(f.request, body)).state, "saved");
+		assert.equal((await f.vault.handle(f.request, { ...body, operationId: randomUUID() })).code, "busy");
+		assert.equal((await f.vault.handle(f.request, { ...body, action: "status" })).state, "saved");
+		assert.equal(writes, 1);
+	} finally { release?.(); f.close(); }
+});
+
+await test("append requires host capability and owner authorization", async () => {
+	const f = fixture();
+	try {
+		const { token } = await f.issue(); const body = { action: "append", token, operationId: randomUUID(), providerId: "existing-one" };
+		assert.equal((await f.vault.handle(f.request, body)).code, "host-unsupported");
+		f.host.capabilities = () => ({ ok: true, available: true, append: true, profile: "test-profile", protocols: ["openai-completions"] });
+		assert.equal((await f.vault.handle({ owner: false }, body)).code, "forbidden");
+		assert.equal(f.calls.length, 0);
+	} finally { f.close(); }
+});
 
 await test("complete sample and final usability required; slow or null speed remains eligible", async () => {
 	const f = fixture();
@@ -62,7 +247,7 @@ await test("permission checked independently of token possession on every operat
 	const f = fixture();
 	try {
 		const summary = await f.issue();
-		for (const action of ["capabilities", "create", "status", "refresh", "invalidate"]) assert.equal((await f.vault.handle({ owner: false }, { ...createBody(summary.token), action })).code, "forbidden");
+		for (const action of ["capabilities", "prepare", "create", "status", "refresh", "invalidate"]) assert.equal((await f.vault.handle({ owner: false }, { ...createBody(summary.token), action })).code, "forbidden");
 		assert.equal(f.calls.length, 0);
 	} finally { f.close(); }
 });

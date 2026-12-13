@@ -12,7 +12,7 @@
 Paste an API base URL and an API key, get a verdict in about 30 seconds: does it
 work, is it fast, how fast, how reliable.
 
-- **Time to first token**, **output speed (tok/s)** and **success rate** across N runs.
+- **Time to first token**, **mean response time**, **output speed (chars/s)** and **success rate** across N runs.
 - **Four-layer diagnosis** — network (DNS / TCP / TLS / certificate expiry) → key and
   model → real streaming conversation → repeated timing runs.
 - **Evidence-based failure attribution.** Every failure states which step it stalled
@@ -23,9 +23,11 @@ work, is it fast, how fast, how reliable.
 - Model IDs are **never hardcoded** — the plugin asks the endpoint's own `/models`
   and offers what that server actually serves.
 - Runs entirely on your machine. Checking alone does not store your key.
-- After a complete successful check, **Add to models** asks only for a Provider ID
-  and display name. Confirmation stores the key through DSH credentials and adds
-  the single verified model without changing your selection or defaults.
+- After a complete successful check, **Add to models** suggests an available Provider ID
+  and fills a name only for an exact preset match. Custom names remain editable and
+  are kept for the current connection in memory. A verified model can also append to
+  an exactly matching editable provider without replacing its key or existing models.
+  Confirmation never changes your selection or defaults.
 
 The original three suites remain, alongside registration mock suites.
 MIT licensed. Check-only mode retains DeepSeek Harness ≥ 0.2.0-rc.2 compatibility;
@@ -38,11 +40,11 @@ See [registration usage and compatibility](docs/verified-provider.md).
 
 ## 界面
 
-**填好地址和 Key，点一下开始检测。**
+工作台分为「基础服务配置」和「鉴权与模型配置」。支持跟随系统、浅色和深色外观。窄面板自动改为单列。以下截图保留旧版示例，实际布局和提示以工作台为准。
 
 ![面板](assets/panel-form.png)
 
-**测完三个指标一目了然，失败时直接告诉你请求发出去没有。**
+**测完四个指标一目了然，失败时直接告诉你请求发出去没有。**
 
 > 卡在第四步：115 字节的请求正文已经发出去了，服务商连 HTTP 状态行都没回。
 
@@ -67,15 +69,16 @@ See [registration usage and compatibility](docs/verified-provider.md).
 
 > **能用，而且很快** — 首字 0.42 秒，出字 68 字/秒，连测 5 次全成。
 
-再加上三个数字：
+再加上四个数字：
 
 | 数字 | 说的是什么 | 怎么看 |
 |---|---|---|
 | **首字延迟** | 你按下回车到第一个字出现要多久 | 越低越好。<0.5 秒几乎不用等，超过 2 秒会明显不耐烦 |
+| **平均响应时间** | 成功测速请求从发出到结束的平均耗时 | 无有效样本时显示「—」 |
 | **输出速度** | 模型每秒吐多少字 | 越高越顺。<8 就是一个字一个字蹦，>45 基本像看现成文字 |
 | **成功率** | 连着测这么多次，成了几次 | 低于 80% 建议别上生产 |
 
-**三个要一起看。** 首字很快但成功率只有 6 成，说明线路在抖——这种比稳定地慢两秒更难受。
+**四项要一起看。** 首字很快但成功率只有 6 成，说明线路在抖——这种比稳定地慢两秒更难受。
 
 ## 它查四层，出错时告诉你是哪一层坏了
 
@@ -146,7 +149,7 @@ dsh plugin --profile desktop add link:"/绝对路径/dsh-api-detect"
 装完同样需要**完全重启** DeepSeek Harness —— 插件是启动时加载的，不热更新。
 
 **前置条件**：DeepSeek Harness ≥ `0.2.0-rc.2`。安装前建议先跑一次 `自检.bat`
-（或 `node tests/run_tests.js` 等三个套件）。
+（或 `node tests/run_tests.js` 等六个套件）。
 
 ---
 
@@ -156,19 +159,24 @@ dsh plugin --profile desktop add link:"/绝对路径/dsh-api-detect"
    Anthropic 原生、Gemini 原生和本地 Ollama/LM Studio；没有就选「自定义」自己填）
 2. **API 地址** — 对方给你的网址。**只填域名也行**，后面自动补 `/v1`；已经带路径的按原样使用
 3. **API Key** — 粘贴进来
-4. **模型名** — **推荐填上你打算用的那个模型名**，测的就是它。留空则由插件去调
-   该地址的 `/models` 接口取真实列表，并以可点芯片呈现。填的名字不在列表里会提示
-   「可能拼错了」并给出最接近的那个，**只警告不中断**
-5. 点 **开始检测**
+4. **模型名称（Model ID）** 可以直接输入，留空自动选择，或点「获取可用模型」后搜索。方向键移动，Enter 确认，Esc 放弃搜索。自定义别名可点「使用输入值」。刷新失败时可继续使用同一连接上次成功获取的目录。
+5. 点 **开始检测**。仅当目录明确不受支持且已填模型 ID，才可确认费用提示并直接测试对话。真实对话和测速可能产生费用。
+
+「获取可用模型」只访问模型目录，不触发对话、测速、保存或添加资格。目录默认超时 20 秒，最多 10 页、4 MiB、5000 个候选。出现截断提示时可手填。输入地址或 Key 不会自动请求目录。点击地址旁的信息图标可核对实际请求目标。
+
+「清空结果」保留配置和有效目录。「重置」还会清除输入、候选和高级偏好，两者都使未提交的添加资格失效，保留主题与已保存模型。保存结果未知时请先查询状态，刷新失败只重试刷新。
 
 出来的结果可以直接点 **「复制报告」** 发给别人。
 
-完整体检通过后，点同组的 **「添加到模型」**，仅填写 **Provider ID**（如
-`company-gateway`）和 **显示名称**（如“公司网关”），核对只读摘要后确认。
+完整体检通过后，点同组的 **「添加到模型」**，系统会建议一个可用的 **Provider ID**
+（如 `company-gateway`）；地址和协议精确匹配预设时还会带入显示名称，自定义地址由你填写名称。
+当前连接已手动填过的名称会保留，两个字段都能修改，核对只读摘要后确认。
 地址、Key、宿主协议和模型 ID 全部取自同一次真实检测；自动选模型时保存实际选中的那个。
-添加成功后自行在模型选择器选择，不自动切换模型或修改默认值。
+名称草稿仅保留当前面板内存，按 profile、完整地址和协议区分，更换 Key 后清空。
+已有可编辑服务商的完整地址、协议、鉴权和凭据都一致时，可选择把新测通模型追加进去；多个候选需先选择。
+追加不修改名称、已有模型或 Key；模型已存在时只提示“已在模型中”，不重复写入。添加后自行在模型选择器选择，不自动切换模型或修改默认值。
 
-**仅检测不会保存 API Key；确认添加后，将由 DSH 凭据存储保存此 Key。**
+**检测本身不会保存 API Key。确认新建时由 DSH 保存 Key，追加模型时沿用已有凭据。**
 新增保存能力核查于 DSH `0.2.2-rc.5`，通过能力检查启用；代理、特殊 TLS、鉴权或协议
 不能等价配置时明确阻止，旧宿主仍可运行原体检。详见[用法、兼容与恢复说明](docs/verified-provider.md)。
 
@@ -198,7 +206,7 @@ dsh plugin --profile desktop add link:"/绝对路径/dsh-api-detect"
 |---|---|
 | **OpenAI 兼容** | 几乎所有中转站、国内厂商都走这个，默认就是这个 |
 | **Anthropic 原生** | DeepSeek / Claude 的 `/messages` 接口 |
-| **Google Gemini 原生** | Key 放在网址里那种 |
+| **Google Gemini 原生** | 优先使用 x-goog-api-key，兼容旧式 query 鉴权 |
 
 **37 个服务商预设**，涵盖阿里云百炼、百川、硅基流动、火山引擎、阶跃星辰、魔搭、
 MiniMax、商汤、讯飞星火、月之暗面、智谱，以及 Anthropic、Baseten、Cerebras、
@@ -243,7 +251,7 @@ npm run check:providers     # 供应商预设结构校验
 
 无需 `npm install` —— 本插件零第三方依赖。
 
-> ⚠️ **三个套件都要跑。** 改 `PRESETS` 只跑 `run_tests.js` 是抓不到问题的，
+> ⚠️ **六个套件都要跑。** 改 `PRESETS` 只跑 `run_tests.js` 是抓不到问题的，
 > 而曾经有一次因为正则没跟着改，19 条断言静默失效、套件照样报绿。
 > 详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -288,7 +296,7 @@ socket 地址（`127/8`、`::1`、IPv4-mapped）+ Host 头 + `sec-fetch-site` / 
 ## 参与贡献
 
 欢迎提 Issue 和 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) —— 里面写清了
-「三套件都要跑」和「不要给预设加模型名」这两条踩过坑才定下来的约定。
+「六套件都要跑」和「不要给预设加模型名」这两条踩过坑才定下来的约定。
 
 发现问题请用 [Bug 模板](.github/ISSUE_TEMPLATE/bug_report.yml)。
 **请不要在 Issue 里贴任何真实的 API Key。**

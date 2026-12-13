@@ -27,13 +27,14 @@ function harness(options = {}) {
 		useEffect(fn, deps) { const i = cursor++, old = hookState[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) { hookState[i] = { deps, cleanup: old?.cleanup }; effects.push(() => { old?.cleanup?.(); hookState[i].cleanup = fn(); }); } },
 	};
 	const sandbox = {
-		window: { crypto: options.crypto ?? webcrypto, __ModuleLoader__: { load(value) { spec = value; } }, addEventListener(name, fn) { listeners[name] = fn; }, removeEventListener(name) { delete listeners[name]; } },
-		console, AbortController, TextDecoder, Uint8Array,
+		window: { confirm: options.confirm ?? (() => true), crypto: options.crypto ?? webcrypto, __ModuleLoader__: { load(value) { spec = value; } }, addEventListener(name, fn) { listeners[name] = fn; }, removeEventListener(name) { delete listeners[name]; } },
+		console, URL, AbortController, TextDecoder, Uint8Array,
 		localStorage: { getItem: () => null, setItem: (key, value) => persisted.push([key, value]) },
 		setInterval: (fn) => { const id = ++timerId; intervals.set(id, fn); return id; }, clearInterval: (id) => intervals.delete(id),
 		setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; }, clearTimeout: (id) => timers.delete(id),
 		async fetch(url, init) {
 			const body = JSON.parse(init.body); calls.push({ url, body, signal: init.signal });
+			if (url.endsWith("/models")) return options.models(body);
 			if (url.endsWith("/probe")) {
 				if (options.response) return options.response;
 				const data = options.probe ? await options.probe(body) : result();
@@ -58,22 +59,304 @@ function harness(options = {}) {
 		node.children = node.children.map(expand); return node;
 	}
 	function render() { cursor = 0; tree = expand(Panel(panelInject)); const pending = effects; effects = []; for (const fn of pending) fn(); return tree; }
-	function nodes(node = tree) { return node && typeof node === "object" ? [node, ...node.children.flatMap(nodes)] : []; }
+	function nodes(node = tree) { return node && typeof node === "object" ? [node, ...node.children.flatMap((child) => child == null ? [] : nodes(child))] : []; }
 	const text = (node) => node == null ? "" : typeof node === "object" ? node.children.map(text).join("") : String(node);
 	function button(label) { const value = nodes().find((n) => n.type === "button" && text(n) === label); assert.ok(value, `button ${label}`); return value; }
-	function field(name) { const label = nodes().find((n) => n.type === "label" && text(n).startsWith(name)); assert.ok(label, `field ${name}`); return nodes(label).find((n) => ["input", "select"].includes(n.type)); }
+	function field(name) { const label = nodes().find((n) => n.type === "label" && text(n).startsWith(name)); assert.ok(label, `field ${name}`); if (label.props.htmlFor) return input(label.props.htmlFor); return nodes(label).find((n) => ["input", "select"].includes(n.type)); }
 	async function flush() { for (let i = 0; i < 18; i++) await Promise.resolve(); render(); }
 	function change(input, value) { input.props.onChange({ target: { value, checked: value } }); render(); }
 	async function ready() { await flush(); change(field("API 地址"), "https://example.test/v1"); change(field("API Key"), "raw-secret-key"); await button("开始检测").props.onClick(); render(); }
 	async function open() { await button("添加到模型").props.onClick(); render(); }
+	// Save/recovery cases exercise submission with explicit user input. Custom
+	// connections intentionally have no display-name default, even on old hosts.
+	async function submit() {
+		if (!input("dshap-registration-id").props.value) change(input("dshap-registration-id"), "test-provider");
+		if (!input("dshap-registration-name").props.value) change(input("dshap-registration-name"), "Test provider");
+		await confirmation().props.onSubmit({ preventDefault() {} }); render();
+	}
+	function input(id) { return nodes().find((n) => n.props.id === id); }
 	function confirmation() { return nodes().find((n) => n.type === "form"); }
 	function unmount() { for (const hook of hookState) hook?.cleanup?.(); hookState = []; effects = []; }
 	render();
-	return { calls, persisted, intervals, timers, listeners, sandbox, nodes, button, field, change, ready, open, render, flush, text: () => text(tree), confirmation, unmount,
-		disposeNavigation: () => { navigationDispose?.(); render(); },
-		input: (id) => nodes().find((n) => n.props.id === id), focused: () => focused };
+	return { calls, persisted, intervals, timers, listeners, sandbox, nodes, button, field, change, ready, open, submit, render, flush, text: () => text(tree), confirmation, unmount,
+		disposeNavigation: () => { navigationDispose?.(); render(); }, input, focused: () => focused };
 }
 async function test(name, fn) { await fn(); cases++; console.log(`PASS ${name}`); }
+
+// Unlike the legacy save fixture above, this host returns a fresh opaque token
+// for the actual tested connection, so path/protocol/profile/model changes are
+// observed through public probe and registration handlers rather than hook state.
+function registrationHarness(options = {}) {
+	const state = { profile: "test-profile", suggestion: "suggested-provider" };
+	const snapshots = new Map(); let serial = 0;
+	const h = harness({
+		cap: () => ({ ...cap(), prepare: true, protocols: ["openai-completions", "anthropic-messages"], profile: state.profile, ...options.cap }),
+		probe: (body) => {
+			const data = result();
+			data.registration = { ...data.registration, token: `prepared-token-${++serial}`, profile: state.profile,
+				baseURL: body.base, protocol: body.api === "anthropic" ? "anthropic-messages" : "openai-completions", modelId: body.model || "verified-model" };
+			snapshots.set(data.registration.token, data.registration); return data;
+		},
+		request: async (body) => {
+			if (options.request) { const custom = await options.request(body); if (custom !== undefined) return custom; }
+			if (body.action !== "prepare") return;
+			const snapshot = snapshots.get(body.token); assert.ok(snapshot, "prepare uses a probe-issued token");
+			if (options.prepare) {
+				const response = await options.prepare(body, snapshot, state);
+				if (response !== undefined) return response;
+			}
+			return jsonResponse({ ok: true, mode: "create-provider", snapshot, suggested: { providerId: state.suggestion, displayName: "Untrusted suggested name" } });
+		},
+	});
+	return Object.assign(h, { state, snapshots, rerun: async () => { if (!h.field("API Key").props.value) h.change(h.field("API Key"), "raw-secret-key"); await h.button("重新检测").props.onClick(); h.render(); } });
+}
+function names(h) { return { providerId: h.input("dshap-registration-id")?.props.value, displayName: h.input("dshap-registration-name")?.props.value }; }
+function editNames(h, providerId = "manual-provider", displayName = "Manual provider") {
+	h.change(h.input("dshap-registration-id"), providerId); h.change(h.input("dshap-registration-name"), displayName);
+}
+function close(h) { h.button("取消").props.onClick(); h.render(); }
+
+await test("prepare-capable custom connection opens with the host ID suggestion and an empty display name", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open();
+	assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" });
+	const prepare = h.calls.find((call) => call.body.action === "prepare");
+	assert.deepEqual(prepare.body, { action: "prepare", token: "prepared-token-1", includeModelIds: true });
+	assert.ok(h.calls.findIndex((call) => call.url.endsWith("/probe")) < h.calls.indexOf(prepare));
+	assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+	assert.ok(!h.text().includes("Untrusted suggested name"));
+});
+await test("every reopening prepares again and refreshes an unedited suggestion", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open(); close(h);
+	h.state.suggestion = "next-available-provider"; await h.open();
+	assert.deepEqual(names(h), { providerId: "next-available-provider", displayName: "" });
+	assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 2);
+	assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+});
+await test("blurring the untouched auto-focused ID still permits a fresh prepare suggestion on reopen", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open();
+	assert.equal(h.focused(), "dshap-registration-id");
+	const id = h.input("dshap-registration-id");
+	id.props.onBlur({ target: { value: id.props.value } }); h.render(); close(h);
+	h.state.suggestion = "fresh-free-provider"; await h.open();
+	assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 2);
+	assert.deepEqual(names(h), { providerId: "fresh-free-provider", displayName: "" });
+	assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+});
+await test("repeated prepare never overwrites either manually edited name, including an intentionally empty name", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open(); editNames(h); close(h);
+	h.state.suggestion = "different-suggestion"; await h.open();
+	assert.deepEqual(names(h), { providerId: "manual-provider", displayName: "Manual provider" });
+	h.change(h.input("dshap-registration-id"), ""); h.change(h.input("dshap-registration-name"), ""); close(h); await h.open();
+	assert.deepEqual(names(h), { providerId: "", displayName: "" });
+	assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 3);
+});
+await test("editing only the display name preserves it while a repeated prepare refreshes the untouched ID", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open();
+	h.change(h.input("dshap-registration-name"), "My custom name"); close(h);
+	h.state.suggestion = "new-suggestion"; await h.open();
+	assert.deepEqual(names(h), { providerId: "new-suggestion", displayName: "My custom name" });
+});
+await test("editing only the ID preserves it while the exact preset still supplies an untouched display name", async () => {
+	const h = registrationHarness(); await h.ready(); h.change(h.field("API 地址"), "https://api.deepseek.com/v1"); await h.rerun(); await h.open();
+	h.change(h.input("dshap-registration-id"), "my-deepseek"); close(h);
+	h.state.suggestion = "changed-host-suggestion"; await h.open();
+	assert.deepEqual(names(h), { providerId: "my-deepseek", displayName: "DeepSeek 深度求索" });
+});
+await test("changing only the tested model keeps manual names on the same connection", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open(); editNames(h); close(h);
+	h.change(h.field("模型名"), "second-model"); await h.rerun(); await h.open();
+	assert.deepEqual(names(h), { providerId: "manual-provider", displayName: "Manual provider" });
+	assert.ok(h.text().includes("second-model"));
+	assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 2);
+	assert.notEqual(h.calls.filter((call) => call.body.action === "prepare")[0].body.token, h.calls.filter((call) => call.body.action === "prepare")[1].body.token);
+});
+for (const [dimension, field, next] of [["full baseURL path", "API 地址", "https://example.test/another/v1"], ["protocol", "接口协议", "anthropic"]]) {
+	await test(`name drafts are isolated by ${dimension} and restored when returning to the original connection`, async () => {
+		const h = registrationHarness(); await h.ready(); await h.open(); editNames(h); close(h);
+		const original = h.field(field).props.value; h.change(h.field(field), next); await h.rerun(); await h.open();
+		assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" });
+		editNames(h, "second-provider", "Second connection"); close(h);
+		h.change(h.field(field), original); await h.rerun(); await h.open();
+		assert.deepEqual(names(h), { providerId: "manual-provider", displayName: "Manual provider" });
+	});
+}
+await test("switching profile cannot reuse a previous profile's manual names", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open(); editNames(h); close(h);
+	h.state.profile = "another-profile"; await h.listeners.focus(); h.render();
+	assert.equal(h.button("添加到模型").props.disabled, true);
+	await h.rerun(); await h.open();
+	assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" });
+	assert.ok(h.text().includes("another-profile"));
+});
+await test("changing the API Key clears all connection drafts even after returning to the old key", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open(); editNames(h); close(h);
+	h.change(h.field("API Key"), "new-secret-key"); await h.rerun(); await h.open();
+	assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" }); close(h);
+	h.change(h.field("API Key"), "raw-secret-key"); await h.rerun(); await h.open();
+	assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" });
+	assert.ok(h.persisted.every(([, value]) => !value.includes("new-secret-key") && !value.includes("raw-secret-key")));
+});
+for (const [label, baseURL, protocol, expected] of [
+	["OpenAI preset", "https://api.deepseek.com/v1", "openai", "DeepSeek 深度求索"],
+	["Anthropic preset", "https://api.anthropic.com/v1", "anthropic", "Anthropic 官方"],
+	["same host with another path", "https://api.deepseek.com/other/v1", "openai", ""],
+	["trailing slash", "https://api.deepseek.com/v1/", "openai", ""],
+	["matching address with wrong protocol", "https://api.deepseek.com/v1", "anthropic", ""],
+	["lookalike host", "https://api.deepseek.com.example.test/v1", "openai", ""],
+]) await test(`display name requires an exact PRESETS address and protocol match: ${label}`, async () => {
+	const h = registrationHarness(); await h.ready(); h.change(h.field("API 地址"), baseURL); h.change(h.field("接口协议"), protocol);
+	await h.rerun(); await h.open();
+	assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: expected });
+});
+for (const prepare of [undefined, false]) await test(`legacy host with prepare=${String(prepare)} allows manual registration without a prepare request`, async () => {
+	const h = registrationHarness({ cap: { prepare } }); await h.ready(); await h.open();
+	assert.deepEqual(names(h), { providerId: "", displayName: "" });
+	editNames(h, "legacy-provider", "Legacy provider"); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 0);
+	const create = h.calls.find((call) => call.body.action === "create");
+	assert.equal(create.body.providerId, "legacy-provider"); assert.equal(create.body.displayName, "Legacy provider");
+	assert.ok(h.text().includes("已添加到模型"));
+});
+for (const failure of ["host-error", "network-error", "snapshot-mismatch", "wrong-mode"]) await test(`prepare ${failure} cannot open or create and allows an explicit retry`, async () => {
+	let attempts = 0;
+	const h = registrationHarness({ prepare: (_body, snapshot) => {
+		if (++attempts > 1) return;
+		if (failure === "host-error") return jsonResponse({ ok: false, code: "provider-conflict" });
+		if (failure === "network-error") throw new Error("prepare response lost");
+		return jsonResponse({ ok: true, mode: failure === "wrong-mode" ? "update-provider" : "create-provider",
+			snapshot: { ...snapshot, ...(failure === "snapshot-mismatch" ? { baseURL: "https://other.test/v1" } : {}) }, suggested: { providerId: "unsafe-suggestion" } });
+	} });
+	await h.ready(); await h.open();
+	assert.equal(h.confirmation(), undefined); assert.equal(h.button("添加到模型").props.disabled, false);
+	assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+	assert.ok(!h.text().includes("unsafe-suggestion"));
+	const error = failure === "host-error" ? "该服务商 ID 已存在" : failure === "network-error" ? "暂时无法准备添加信息" : "检测结果无法用于添加";
+	assert.ok(h.text().includes(error));
+	await h.open(); assert.ok(h.confirmation()); assert.equal(attempts, 2);
+	assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" });
+});
+await test("prepare timeout opens no confirmation, ignores the late response, and permits a fresh prepare", async () => {
+	const gate = deferred(); let attempts = 0;
+	const h = registrationHarness({ prepare: () => ++attempts === 1 ? gate.promise : undefined }); await h.ready();
+	const pending = h.open(); await h.flush();
+	const timeout = [...h.timers.values()].find((timer) => timer.delay === 15000); assert.ok(timeout); timeout.fn();
+	await pending; h.render();
+	assert.equal(h.confirmation(), undefined); assert.equal(h.button("添加到模型").props.disabled, false);
+	assert.ok(h.text().includes("暂时无法准备添加信息"));
+	const token = h.calls.find((call) => call.body.action === "prepare").body.token;
+	gate.resolve(jsonResponse({ ok: true, mode: "create-provider", snapshot: h.snapshots.get(token), suggested: { providerId: "timed-out-suggestion" } }));
+	await h.flush(); assert.equal(h.confirmation(), undefined);
+	await h.open(); assert.deepEqual(names(h), { providerId: "suggested-provider", displayName: "" });
+	assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 2);
+	assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+});
+await test("duplicate add clicks while prepare is pending issue one read-only prepare", async () => {
+	const gate = deferred(); const h = registrationHarness({ prepare: () => gate.promise }); await h.ready();
+	const click = h.button("添加到模型").props.onClick; const first = click(); const second = click(); await h.flush();
+	assert.equal(h.confirmation(), undefined); assert.equal(h.calls.filter((call) => call.body.action === "prepare").length, 1);
+	assert.equal(h.button("正在准备添加信息…").props.disabled, true);
+	const prepare = h.calls.find((call) => call.body.action === "prepare").body;
+	gate.resolve(jsonResponse({ ok: true, mode: "create-provider", snapshot: h.snapshots.get(prepare.token), suggested: { providerId: "prepared-once" } }));
+	await Promise.all([first, second]); h.render();
+	assert.deepEqual(names(h), { providerId: "prepared-once", displayName: "" });
+	assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+});
+for (const change of ["model", "key", "profile", "reset", "rerun", "unmount"]) await test(`late prepare response after ${change} cannot reopen a stale confirmation`, async () => {
+	const gate = deferred(); let attempts = 0;
+	const h = registrationHarness({ prepare: () => ++attempts === 1 ? gate.promise : undefined }); await h.ready();
+	const pending = h.open(); await h.flush();
+	const token = h.calls.find((call) => call.body.action === "prepare").body.token;
+	if (change === "model") h.change(h.field("模型名"), "new-model");
+	if (change === "key") h.change(h.field("API Key"), "new-key");
+	if (change === "profile") { h.state.profile = "new-profile"; await h.listeners.focus(); h.render(); }
+	if (change === "reset") { h.button("清空结果").props.onClick(); h.render(); }
+	if (change === "rerun") await h.rerun();
+	if (change === "unmount") h.unmount();
+	gate.resolve(jsonResponse({ ok: true, mode: "create-provider", snapshot: h.snapshots.get(token), suggested: { providerId: "late-suggestion" } }));
+	await pending; h.render();
+	assert.equal(h.confirmation(), undefined); assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+	assert.ok(h.calls.some((call) => call.body.action === "invalidate" && call.body.token === token));
+	if (change !== "unmount") {
+		if (change === "reset") { await h.button("开始检测").props.onClick(); h.render(); }
+		else if (change !== "rerun") await h.rerun();
+		await h.open(); assert.ok(h.confirmation()); assert.equal(names(h).providerId, "suggested-provider");
+	}
+});
+
+await test("single safe candidate opens a read-only append confirmation and submits only the target id", async () => {
+	const h = registrationHarness({ cap: { append: true }, prepare: (_body, snapshot) => jsonResponse({ ok: true, mode: "append-provider", snapshot,
+		candidates: [{ providerId: "existing-one", displayName: "Existing provider", modelPresent: false }], requiredFields: [] }) });
+	await h.ready(); await h.open();
+	assert.ok(h.text().includes("确认追加到已有服务商"));
+	assert.ok(!h.text().includes("保存配置及凭据"));
+	assert.ok(h.button("添加到模型").props.title.includes("凭据保持不变"));
+	assert.equal(h.input("dshap-registration-id").props.readOnly, true); assert.equal(h.input("dshap-registration-name").props.readOnly, true);
+	assert.equal(h.input("dshap-registration-name").props.value, "Existing provider");
+	await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	const append = h.calls.find((call) => call.body.action === "append"); assert.ok(append);
+	assert.deepEqual(Object.keys(append.body).sort(), ["action", "operationId", "providerId", "token"]);
+	assert.equal(append.body.providerId, "existing-one"); assert.equal(h.calls.filter((call) => call.body.action === "create").length, 0);
+	assert.ok(h.text().includes("已向服务商 existing-one 追加模型 verified-model")); assert.equal(h.field("API Key").props.value, "");
+});
+
+await test("multiple append candidates require an explicit native selection and preserve the selected name", async () => {
+	const h = registrationHarness({ cap: { append: true }, prepare: (_body, snapshot) => jsonResponse({ ok: true, mode: "append-provider", snapshot,
+		candidates: [{ providerId: "existing-one", displayName: "First", modelPresent: false }, { providerId: "existing-two", displayName: "Second", modelPresent: false }], requiredFields: ["providerId"] }) });
+	await h.ready(); await h.open();
+	const select = h.input("dshap-registration-id"); assert.equal(select.type, "select"); assert.equal(select.props.children.length, 3);
+	assert.deepEqual(Array.from(select.props.children, (option) => option.props.value), ["", "existing-one", "existing-two"]);
+	assert.equal(select.props.children[0].props.disabled, true);
+	assert.equal(select.props.value, ""); assert.equal(h.input("dshap-registration-name").props.value, "");
+	assert.equal(h.button("确认追加").props.disabled, true);
+	await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	assert.equal(h.calls.filter((call) => call.body.action === "append").length, 0);
+	h.change(select, "existing-two"); assert.equal(h.button("确认追加").props.disabled, false); assert.equal(h.input("dshap-registration-name").props.value, "Second");
+	await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	assert.equal(h.calls.find((call) => call.body.action === "append").body.providerId, "existing-two");
+	assert.ok(h.text().includes("Second")); assert.ok(h.text().includes("已向服务商 existing-two 追加模型"));
+});
+
+await test("a fresh probe clears the previous success receipt before the next confirmation", async () => {
+	const h = registrationHarness(); await h.ready(); await h.open(); await h.submit();
+	assert.ok(h.text().includes("已添加到模型"));
+	h.change(h.field("API Key"), "raw-secret-key"); await h.rerun(); await h.open();
+	assert.ok(h.confirmation()); assert.ok(!h.text().includes("已添加到模型"));
+});
+await test("already-present model shows a no-write result and clears the key without opening confirmation", async () => {
+	const h = registrationHarness({ cap: { append: true }, prepare: (_body, snapshot) => jsonResponse({ ok: true, mode: "already-present", snapshot,
+		candidates: [{ providerId: "existing-one", displayName: "Existing provider", modelPresent: true }], requiredFields: [] }) });
+	await h.ready(); await h.open();
+	assert.equal(h.confirmation(), undefined); assert.ok(h.text().includes("已在模型中"));
+	assert.ok(!h.text().includes("已添加到模型"));
+	assert.ok(h.text().includes("未重复写入")); assert.equal(h.field("API Key").props.value, "");
+	assert.equal(h.calls.filter((call) => ["append", "create"].includes(call.body.action)).length, 0);
+	assert.ok(h.calls.some((call) => call.body.action === "invalidate"));
+});
+
+await test("append modes are rejected when the host did not advertise append capability", async () => {
+	const h = registrationHarness({ cap: { append: false }, prepare: (_body, snapshot) => jsonResponse({ ok: true, mode: "append-provider", snapshot,
+		candidates: [{ providerId: "existing-one", displayName: "Existing provider", modelPresent: false }] }) });
+	await h.ready(); await h.open(); assert.equal(h.confirmation(), undefined);
+	assert.ok(h.text().includes("检测结果无法用于添加")); assert.equal(h.calls.filter((call) => call.body.action === "append").length, 0);
+});
+
+await test("malformed append candidates cannot open a confirmation", async () => {
+	const h = registrationHarness({ cap: { append: true }, prepare: (_body, snapshot) => jsonResponse({ ok: true, mode: "append-provider", snapshot,
+		candidates: [{ providerId: "INVALID", displayName: "Bad", modelPresent: false, key: "secret" }] }) });
+	await h.ready(); await h.open(); assert.equal(h.confirmation(), undefined);
+	assert.ok(h.text().includes("检测结果无法用于添加")); assert.ok(!h.text().includes("secret"));
+});
+
+await test("lost append response queries the same operation without appending twice", async () => {
+	const h = registrationHarness({ cap: { append: true }, prepare: (_body, snapshot) => jsonResponse({ ok: true, mode: "append-provider", snapshot,
+		candidates: [{ providerId: "existing-one", displayName: "Existing provider", modelPresent: false }] }),
+		request: (body) => { if (body.action === "append") throw new Error("response lost"); } });
+	await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	const append = h.calls.find((call) => call.body.action === "append").body;
+	const status = h.calls.find((call) => call.body.action === "status").body;
+	assert.equal(status.operationId, append.operationId); assert.equal(h.calls.filter((call) => call.body.action === "append").length, 1);
+	assert.ok(h.text().includes("已添加到模型"));
+});
 
 await test("successful check opens a real labelled confirmation with only two editable names and no key", async () => {
 	const h = harness(); await h.ready(); assert.equal(h.button("添加到模型").props.disabled, false); await h.open();
@@ -105,27 +388,27 @@ await test("create freezes names, uses one secure operation ID, blocks duplicate
 });
 await test("lost create response automatically queries the same identity and never creates blindly", async () => {
 	const h = harness({ request: (body) => { if (["create", "status"].includes(body.action)) throw new Error("response lost"); } });
-	await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.ready(); await h.open(); await h.submit(); h.render();
 	const create = h.calls.find((c) => c.body.action === "create").body;
 	const status = h.calls.find((c) => c.body.action === "status").body; assert.equal(status.operationId, create.operationId); assert.equal(status.token, create.token);
 	assert.ok(h.text().includes("保存状态不明")); h.button("关闭").props.onClick(); h.render();
 	await h.button("查询状态").props.onClick(); h.render(); assert.equal(h.calls.filter((c) => c.body.action === "create").length, 1);
-	await h.button("开始检测").props.onClick(); h.render(); assert.equal(h.button("添加到模型").props.disabled, true);
+	await h.button("重新检测").props.onClick(); h.render(); assert.equal(h.button("添加到模型").props.disabled, true);
 	h.unmount(); h.render(); await h.flush(); assert.ok(h.button("查询状态")); assert.ok(!h.calls.some((c) => c.body.action === "invalidate" && c.body.token === create.token));
 });
 await test("create timeout reconciles using status without another create", async () => {
 	const h = harness({ request: (body) => body.action === "create" ? new Promise(() => {}) : undefined });
-	await h.ready(); await h.open(); const pending = h.confirmation().props.onSubmit({ preventDefault() {} }); await h.flush();
+	await h.ready(); await h.open(); const pending = h.submit(); await h.flush();
 	const timeout = [...h.timers.values()].find((t) => t.delay === 15000); assert.ok(timeout); timeout.fn(); await pending; h.render();
 	assert.equal(h.calls.filter((c) => c.body.action === "create").length, 1); assert.equal(h.calls.filter((c) => c.body.action === "status").length, 1); assert.ok(h.text().includes("已添加到模型"));
 });
 for (const code of ["provider-conflict", "invalid-id", "invalid-name"]) await test(`${code} before any write allows name-only retry with a fresh operation and no new probe`, async () => {
 	let creates = 0;
 	const h = harness({ request: (body) => body.action === "create" && ++creates === 1 ? jsonResponse({ ok: false, state: "failed", code }) : undefined });
-	await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.ready(); await h.open(); await h.submit(); h.render();
 	assert.ok(h.nodes(h.confirmation()).some((n) => n.props.role === "alert")); assert.equal(h.input("dshap-registration-id").props.disabled, false); assert.ok(h.button("取消"));
 	h.change(h.input("dshap-registration-id"), "another-provider"); h.change(h.input("dshap-registration-name"), "Another provider");
-	await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.submit(); h.render();
 	const requests = h.calls.filter((c) => c.body.action === "create").map((c) => c.body);
 	assert.equal(requests.length, 2); assert.notEqual(requests[0].operationId, requests[1].operationId); assert.equal(requests[0].token, requests[1].token);
 	assert.equal(requests[1].providerId, "another-provider"); assert.equal(requests[1].displayName, "Another provider");
@@ -133,14 +416,14 @@ for (const code of ["provider-conflict", "invalid-id", "invalid-name"]) await te
 });
 await test("retained-credential flag adds a warning without replacing the primary error or exposing secrets", async () => {
 	const h = harness({ request: (body) => body.action === "create" ? jsonResponse({ ok: false, state: "failed", code: "config-failed", credentialRetained: true, credentialRef: "private-credential-reference", key: "private-credential-key" }) : undefined });
-	await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.ready(); await h.open(); await h.submit(); h.render();
 	assert.ok(h.text().includes("模型配置保存失败")); assert.ok(h.text().includes("本操作专用的凭据可能已经留存"));
 	assert.ok(h.text().includes("没有删除共享凭据")); assert.ok(h.text().includes("DSH 凭据管理")); assert.equal(h.input("dshap-registration-id").props.disabled, true);
 	assert.ok(!h.text().includes("private-credential-reference")); assert.ok(!h.text().includes("private-credential-key"));
 });
 await test("refresh failure retries only catalog refresh", async () => {
 	const h = harness({ request: (body) => body.action === "create" ? jsonResponse({ ok: true, state: "refresh-failed", code: "refresh-failed" }) : undefined });
-	await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.ready(); await h.open(); await h.submit(); h.render();
 	await h.button("重试刷新目录").props.onClick(); h.render(); assert.equal(h.calls.filter((c) => c.body.action === "create").length, 1);
 	assert.equal(h.calls.filter((c) => c.body.action === "refresh").length, 1); assert.ok(h.text().includes("已添加到模型"));
 });
@@ -155,14 +438,16 @@ await test("parameter change during an in-flight check rejects and invalidates i
 	const gate = deferred(); const h = harness({ probe: () => gate.promise }); await h.flush();
 	h.change(h.field("API 地址"), "https://example.test/v1"); h.change(h.field("API Key"), "raw-secret-key");
 	const pending = h.button("开始检测").props.onClick(); h.render(); h.change(h.field("模型名"), "changed"); gate.resolve(result());
-	await pending; h.render(); assert.equal(h.button("添加到模型").props.disabled, true); assert.ok(h.calls.some((c) => c.body.action === "invalidate"));
+	await pending; h.render(); assert.ok(h.text().includes("需要重新检测"));
+	assert.equal(h.nodes().some((n) => n.type === "button" && n.children.includes("添加到模型")), false);
+	assert.ok(!h.text().includes("verified-model")); assert.ok(h.calls.some((c) => c.body.action === "invalidate"));
 });
 await test("editing only registration names does not invalidate; Host has no length cap and trims whitespace", async () => {
 	const h = harness(); await h.ready(); await h.open();
 	h.change(h.input("dshap-registration-id"), "abc"); h.change(h.input("dshap-registration-name"), "name");
 	assert.ok(!h.calls.some((c) => c.body.action === "invalidate"));
 	for (const invalid of ["INVALID", "my_provider", "1provider", "a--b", "provider-"]) {
-		h.change(h.input("dshap-registration-id"), invalid); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+		h.change(h.input("dshap-registration-id"), invalid); await h.submit(); h.render();
 		assert.equal(h.calls.filter((c) => c.body.action === "create").length, 0); assert.ok(h.text().includes("服务商 ID 无效"));
 	}
 	const id = "a".repeat(65), name = `  ${"名".repeat(101)}  `;
@@ -171,7 +456,7 @@ await test("editing only registration names does not invalidate; Host has no len
 	h.input("dshap-registration-id").props.onBlur({ target: { value: h.input("dshap-registration-id").props.value } });
 	h.input("dshap-registration-name").props.onBlur({ target: { value: h.input("dshap-registration-name").props.value } });
 	h.render();
-	await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.submit(); h.render();
 	const created = h.calls.find((c) => c.body.action === "create")?.body;
 	assert.equal(created.providerId, id); assert.equal(created.displayName, "名".repeat(101));
 	assert.equal(h.calls.filter((c) => String(c.url).endsWith("/probe")).length, 1);
@@ -180,7 +465,7 @@ await test("profile switch before opening, before submit, and on focus invalidat
 	for (const when of ["open", "submit", "focus"]) {
 		let profile = "test-profile"; const h = harness({ cap: () => ({ ...cap(), profile }) }); await h.ready();
 		if (when === "submit") await h.open(); profile = "another-profile";
-		if (when === "open") await h.open(); else if (when === "submit") await h.confirmation().props.onSubmit({ preventDefault() {} }); else await h.listeners.focus();
+		if (when === "open") await h.open(); else if (when === "submit") await h.submit(); else await h.listeners.focus();
 		h.render(); assert.equal(h.button("添加到模型").props.disabled, true); assert.equal(h.calls.filter((c) => c.body.action === "create").length, 0); assert.ok(h.text().includes("配置档案已切换"));
 	}
 });
@@ -201,25 +486,25 @@ await test("failed or sample-failed results are never eligible", async () => {
 });
 await test("clear, rerun and unmount best-effort invalidate unused tokens and dispose resources", async () => {
 	for (const action of ["reset", "run", "unmount"]) {
-		const h = harness(); await h.ready(); if (action === "reset") h.button("清空结果").props.onClick(); else if (action === "run") await h.button("开始检测").props.onClick(); else h.unmount();
+		const h = harness(); await h.ready(); if (action === "reset") h.button("清空结果").props.onClick(); else if (action === "run") await h.button("重新检测").props.onClick(); else h.unmount();
 		await h.flush(); assert.ok(h.calls.some((c) => c.body.action === "invalidate")); if (action === "unmount") { h.unmount(); assert.equal(h.intervals.size, 0); assert.equal(h.listeners.focus, undefined); }
 	}
 });
 await test("UUID fallback uses secure bytes, and missing crypto fails closed", async () => {
 	const make = harness().sandbox.registrationOperationId;
 	assert.match(make({ getRandomValues: (bytes) => webcrypto.getRandomValues(bytes) }), /^[0-9a-f-]{36}$/); assert.equal(make({}), null);
-	const h = harness({ crypto: {} }); await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render(); assert.ok(h.text().includes("安全随机数不可用")); assert.ok(!h.calls.some((c) => c.body.action === "create"));
+	const h = harness({ crypto: {} }); await h.ready(); await h.open(); await h.submit(); h.render(); assert.ok(h.text().includes("安全随机数不可用")); assert.ok(!h.calls.some((c) => c.body.action === "create"));
 });
 await test("saved result opens model settings through the optional Host service and degrades to guidance without it", async () => {
 	const opened = [];
 	const h = harness({ settingsNavigation: { openSection: (id) => opened.push(id) } });
-	await h.ready(); await h.open(); await h.confirmation().props.onSubmit({ preventDefault() {} }); h.render();
+	await h.ready(); await h.open(); await h.submit(); h.render();
 	h.button("前往模型设置").props.onClick();
 	assert.deepEqual(opened, ["models"]);
 	h.disposeNavigation();
 	assert.ok(h.text().includes("请从侧栏打开「设置 → 模型」"));
 	assert.equal(h.nodes().some((node) => node.type === "button" && node.children.flat(Infinity).includes("前往模型设置")), false);
-	const old = harness(); await old.ready(); await old.open(); await old.confirmation().props.onSubmit({ preventDefault() {} }); old.render();
+	const old = harness(); await old.ready(); await old.open(); await old.submit(); old.render();
 	assert.ok(old.text().includes("请从侧栏打开「设置 → 模型」"));
 	assert.equal(old.nodes().some((node) => node.type === "button" && node.children.flat(Infinity).includes("前往模型设置")), false);
 });
@@ -231,13 +516,13 @@ await test("all registration strings and error codes exist in both dictionaries"
 });
 
 const nodeText = (node) => node == null ? "" : typeof node === "object" ? node.children.map(nodeText).join("") : String(node);
-await test("workbench renders all three real metrics and one copy/reset action", async () => {
-	const h = harness({ probe: () => ({ ...result(), metrics: { ttftMedian: 2260, tpsMedian: 920, successRate: 0.6, successes: 3, attempts: 5 } }) });
+await test("workbench renders all four real metrics and one copy/reset action", async () => {
+	const h = harness({ probe: () => ({ ...result(), metrics: { ttftMedian: 2260, totalMean: 565, tpsMedian: 920, successRate: 0.6, successes: 3, attempts: 5 } }) });
 	await h.ready();
 	const metrics = h.nodes().filter((n) => n.props.className === "dshap-metric");
-	assert.equal(metrics.length, 3); assert.ok(nodeText(metrics[0]).includes("2.26 s"));
-	assert.ok(nodeText(metrics[1]).includes("920.0")); assert.ok(nodeText(metrics[2]).includes("60%"));
-	for (const label of ["复制报告", "清空结果", "开始检测"]) assert.equal(h.nodes().filter((n) => n.type === "button" && nodeText(n) === label).length, 1, label);
+	assert.equal(metrics.length, 4); assert.ok(nodeText(metrics[0]).includes("2.26 s"));
+	assert.ok(nodeText(metrics[1]).includes("565 ms")); assert.ok(nodeText(metrics[2]).includes("920.0")); assert.ok(nodeText(metrics[3]).includes("60%"));
+	for (const label of ["复制报告", "清空结果", "重新检测"]) assert.equal(h.nodes().filter((n) => n.type === "button" && nodeText(n) === label).length, 1, label);
 });
 await test("DNS failure retains check details and marks unreached stages not run", async () => {
 	const checks = [{ type: "check", label: "域名解析", status: "fail", detail: "DNS lookup failed", ms: 0 }, { type: "check", label: "端口连通", status: "skip", detail: "DNS failed, skipped", ms: null }];
@@ -246,8 +531,8 @@ await test("DNS failure retains check details and marks unreached stages not run
 	const details = h.nodes().find((n) => n.type === "details" && n.props.className === "dshap-diagnostics");
 	assert.ok(details); assert.ok(nodeText(details).includes("DNS lookup failed")); assert.ok(nodeText(details).includes("DNS failed, skipped"));
 	const steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
-	assert.equal(steps.length, 4); assert.ok(nodeText(steps[0]).includes("需关注"));
-	assert.ok(steps.slice(1).every((step) => nodeText(step).includes("未执行")));
+	assert.equal(steps.length, 4); assert.ok(nodeText(steps[0]).includes("失败"));
+	assert.ok(steps.slice(1).every((step) => nodeText(step).includes("已跳过")));
 });
 await test("live dialogue stage is running until its sample arrives and failed samples are not done", async () => {
 	const gate = deferred(); let reads = 0;
@@ -263,7 +548,7 @@ await test("live dialogue stage is running until its sample arrives and failed s
 	assert.equal(steps.length, 4); assert.ok(nodeText(steps[2]).includes("进行中")); assert.equal(steps[2].props["aria-current"], "step");
 	gate.resolve({ done: false, value: encode([{ type: "sample", ok: false, error: "timeout", totalMs: 1000 }, { type: "result", result: { ok: false, verdict: { level: "bad", headline: "Timeout" }, stages: { sample: { ok: false } } } }]) });
 	await pending; h.render(); steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
-	assert.ok(nodeText(steps[2]).includes("需关注")); assert.ok(nodeText(steps[3]).includes("未执行"));
+	assert.ok(nodeText(steps[2]).includes("失败")); assert.ok(nodeText(steps[3]).includes("已跳过"));
 });
 await test("live stability stage waits for metrics and partial success is review", async () => {
 	const gate = deferred(); let reads = 0;
@@ -280,7 +565,7 @@ await test("live stability stage waits for metrics and partial success is review
 	assert.ok(nodeText(steps[3]).includes("进行中"));
 	gate.resolve({ done: false, value: encode([metrics, { type: "result", result: { ok: false, metrics, verdict: { level: "bad", headline: "Unstable" } } }]) });
 	await pending; h.render(); steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
-	assert.ok(nodeText(steps[3]).includes("需关注"));
+	assert.ok(nodeText(steps[3]).includes("失败"));
 });
 
 for (const ok of [false, true]) await test(`final dialogue result remains authoritative without a sample event (${ok ? "success" : "failure"})`, async () => {
@@ -291,9 +576,9 @@ for (const ok of [false, true]) await test(`final dialogue result remains author
 	await h.ready();
 	const steps = h.nodes().filter((n) => n.type === "li" && n.props.className === "dshap-stage-step");
 	assert.equal(steps.length, 4);
-	assert.ok(nodeText(steps[2]).includes(ok ? "完成" : "需关注"));
+	assert.ok(nodeText(steps[2]).includes(ok ? "已通过" : "失败"));
 	assert.ok(nodeText(steps[2]).includes("500 ms"));
-	assert.ok(nodeText(steps[3]).includes("未执行"));
+	assert.ok(nodeText(steps[3]).includes("已跳过"));
 });
 
 await test("English metrics, protocol choices and copied report labels use the active locale", async () => {
@@ -314,6 +599,101 @@ await test("English metrics, protocol choices and copied report labels use the a
 	assert.ok(report.includes("Request diagnosis: None"));
 	assert.ok(!report.includes("测试用的模型"));
 	assert.ok(!report.includes("test-key"));
+});
+
+const modelList = (...ids) => jsonResponse({ ok: true, models: ids.map((id) => ({ id, displayName: id })), count: ids.length, truncated: false });
+const fetchButton = (h) => h.nodes().find((n) => n.props.className?.includes("dshap-fetch"));
+const optionsOf = (h) => h.nodes().filter((n) => n.props.role === "option");
+const pressModel = (h, key) => { h.field("模型名称").props.onKeyDown({ key, preventDefault() {}, stopPropagation() {} }); h.render(); };
+async function configured(options = {}) {
+	const h = harness({ models: () => modelList("namespace/Foo", "Foo-v2", "FOO"), ...options });
+	await h.flush(); h.change(h.field("API 地址"), "example.test"); h.change(h.field("API Key"), "test-secret");
+	return h;
+}
+await test("numbered fieldsets, address validation and raw inputs follow the request preview", async () => {
+	const h = harness(); await h.flush();
+	assert.deepEqual(h.nodes().filter((n) => n.type === "legend").slice(0, 2).map(nodeText), ["01基础服务配置", "02鉴权与模型配置"]);
+	assert.ok(h.text().includes("检测不会自动保存 API Key，检测通过后可直接添加到模型。"));
+	assert.ok(fetchButton(h).props.disabled);
+	for (const [value, label] of [["example.test", "/v1 自动补全"], ["https://example.test/v1/", "已含 /v1"], ["example.test/v1beta", "原样使用"]]) {
+		h.change(h.field("API 地址"), value); assert.ok(h.text().includes(label)); assert.equal(h.field("API 地址").props.value, value);
+	}
+	h.change(h.field("API 地址"), "https://"); h.change(h.field("API Key"), "test-secret");
+	assert.ok(h.text().includes("请输入有效的 API 地址")); assert.ok(fetchButton(h).props.disabled && h.button("开始检测").props.disabled);
+	await fetchButton(h).props.onClick(); await h.button("开始检测").props.onClick(); assert.equal(h.calls.length, 1);
+});
+await test("catalog loads on demand without a probe, a save, or replacing a manual model", async () => {
+	const h = await configured(); h.change(h.field("模型名称"), "manual"); assert.equal(h.calls.length, 1);
+	await fetchButton(h).props.onClick(); h.render();
+	assert.deepEqual(h.calls.map((c) => c.url), ["api/dsh-api-detect/registration", "api/dsh-api-detect/models"]);
+	assert.ok(h.field("模型名称").props["aria-expanded"]); assert.equal(h.field("模型名称").props.value, "manual");
+	assert.ok(h.text().includes("已获取 3 个模型")); assert.equal(h.nodes().some((n) => n.type === "button" && nodeText(n) === "添加到模型"), false);
+	assert.ok(h.persisted.every(([, text]) => !/manual|test-secret|example.test|namespace/.test(text)));
+});
+await test("local search orders case-insensitive exact, prefix, substring; Escape preserves eligibility", async () => {
+	const h = await configured(); await h.button("开始检测").props.onClick(); h.render(); await fetchButton(h).props.onClick(); h.render();
+	assert.ok(h.text().includes("模型已通过检测，可直接点击")); h.change(h.field("模型名称"), "foo");
+	assert.deepEqual(optionsOf(h).slice(0, 3).map(nodeText), ["FOO", "Foo-v2", "namespace/Foo"]);
+	pressModel(h, "Escape"); assert.equal(h.field("模型名称").props.value, ""); assert.equal(h.button("添加到模型").props.disabled, false);
+	h.change(h.field("模型名称"), "foo"); pressModel(h, "ArrowDown"); pressModel(h, "ArrowDown"); pressModel(h, "Enter");
+	assert.equal(h.field("模型名称").props.value, "Foo-v2"); assert.ok(h.button("添加到模型").props.disabled); assert.ok(h.text().includes("需要重新检测"));
+	assert.equal(h.calls.filter((c) => c.url.endsWith("/models")).length, 1);
+});
+await test("a custom alias not in the fetched list is committed on Enter and used for the probe", async () => {
+	const h = await configured(); await fetchButton(h).props.onClick(); h.render(); h.change(h.field("模型名称"), "org/Unlisted:1");
+	assert.ok(h.text().includes("使用输入值")); pressModel(h, "Enter"); await h.button("开始检测").props.onClick(); h.render();
+	assert.equal(h.calls.find((c) => c.url.endsWith("/probe")).body.model, "org/Unlisted:1");
+});
+await test("loading guard and cancellation reject an old response after connection change", async () => {
+	const gate = deferred(); let calls = 0;
+	const h = await configured({ models: () => ++calls === 1 ? gate.promise : modelList("new") });
+	const start = fetchButton(h).props.onClick, first = start(); await start(); h.render();
+	assert.ok(fetchButton(h).props.disabled); assert.equal(calls, 1); assert.ok(h.text().includes("正在获取"));
+	h.change(h.field("API Key"), "other-secret"); assert.ok(h.calls.at(-1).signal.aborted);
+	await fetchButton(h).props.onClick(); gate.resolve(modelList("old")); await first; h.render();
+	assert.deepEqual(optionsOf(h).map(nodeText), ["new"]);
+});
+await test("failed refresh keeps prior connection results; changing proxy drops them", async () => {
+	let count = 0;
+	const h = await configured({ models: () => count++ ? jsonResponse({ ok: false, code: "MODEL_LIST_RATE_LIMITED" }) : modelList("first") });
+	await fetchButton(h).props.onClick(); h.render(); await fetchButton(h).props.onClick(); h.render();
+	assert.ok(h.text().includes("上次成功获取")); assert.ok(h.text().includes("过于频繁"));
+	h.field("模型名称").props.onClick(); h.render(); assert.deepEqual(optionsOf(h).map(nodeText), ["first"]);
+	h.change(h.field("代理地址"), "http://localhost:8080"); assert.equal(optionsOf(h).length, 0); assert.ok(!h.text().includes("上次成功获取"));
+});
+await test("changing provider requires confirmation, clears the key and model, and editing model preserves provider", async () => {
+	let accept = false;
+	const h = await configured({ confirm: () => accept }); h.change(h.field("模型名称"), "custom-id");
+	const choose = () => { h.change(h.input("dshap-provider"), "深度求索"); optionsOf(h)[0].props.onClick(); h.render(); };
+	choose(); assert.equal(h.field("API Key").props.value, "test-secret"); assert.equal(h.field("API 地址").props.value, "example.test");
+	accept = true; choose(); assert.equal(h.field("API Key").props.value, ""); assert.equal(h.field("模型名称").props.value, "");
+	h.change(h.field("模型名称"), "another-name"); assert.equal(h.input("dshap-provider").props.value, "DeepSeek 深度求索");
+});
+await test("origin change clears a confirmed key, path-only edits keep it", async () => {
+	let accept = false; const h = await configured({ confirm: () => accept });
+	h.change(h.field("API 地址"), "https://example.test/new/v2"); assert.equal(h.field("API Key").props.value, "test-secret");
+	h.change(h.field("API 地址"), "https://example.test:8443"); assert.equal(h.field("API 地址").props.value, "https://example.test/new/v2");
+	accept = true; h.change(h.field("API 地址"), "https://example.test:8443"); assert.equal(h.field("API Key").props.value, "");
+});
+await test("clear keeps valid candidates and configuration; reset restores defaults and hides key", async () => {
+	let accept = false; const h = await configured({ confirm: () => accept });
+	h.change(h.field("测速次数"), "5"); await fetchButton(h).props.onClick(); h.render(); await h.button("开始检测").props.onClick(); h.render();
+	h.button("清空结果").props.onClick(); h.render(); assert.ok(h.text().includes("已获取 3 个模型")); assert.equal(h.field("API Key").props.value, "test-secret");
+	h.button("重置").props.onClick(); h.render(); assert.equal(h.field("测速次数").props.value, "5");
+	accept = true; h.button("重置").props.onClick(); h.render(); assert.equal(h.field("测速次数").props.value, 3);
+	assert.equal(h.field("API 地址").props.value, ""); assert.equal(h.field("API Key").props.value, ""); assert.equal(h.field("API Key").props.type, "password"); assert.ok(!h.text().includes("已获取 3 个模型"));
+});
+for (const accept of [true, false]) await test(`direct conversation requires cost confirmation (${accept})`, async () => {
+	const h = await configured({ confirm: (message) => { assert.match(message, /费用/); return accept; },
+		probe: (body) => body.allowDirect === true ? result() : { ok: false, canRetryDirect: true, stages: {} } });
+	h.change(h.field("模型名称"), "alias"); await h.button("开始检测").props.onClick(); h.render();
+	assert.deepEqual(h.calls.filter((c) => c.url.endsWith("/probe")).map((c) => c.body.allowDirect), accept ? [undefined, true] : [undefined]);
+	assert.equal(h.button("添加到模型").props.disabled, !accept);
+});
+await test("successful save clears key and candidate list and shows actual tested ID", async () => {
+	const h = await configured(); await fetchButton(h).props.onClick(); h.render(); await h.button("开始检测").props.onClick(); h.render();
+	await h.open(); await h.submit(); assert.equal(h.field("API Key").props.value, ""); assert.equal(h.field("模型名称").props.value, "verified-model");
+	assert.ok(!h.text().includes("已获取 3 个模型")); assert.ok(h.text().includes("模型已成功添加，可前往模型设置查看。"));
 });
 
 console.log(`All ${cases} registration client cases passed.`);

@@ -220,11 +220,73 @@ try {
 	// ---------------------------------------------------------------- flaky
 	section("不稳定线路");
 	{
-		const { result } = await silentProbe({ base: mock.base, model: "flaky-model", rounds: 6, concurrency: 1 });
+		const { result, events } = await silentProbe({ base: mock.base, model: "flaky-model", rounds: 6, concurrency: 1 });
+		const success = result.stages.speed.runs.filter((run) => run.ok);
+		const mean = success.reduce((sum, run) => sum + run.totalMs, 0) / success.length;
+		check("总耗时均值只计成功测速，不含样本与失败", success.length === 4 && result.stages.speed.totalMean === mean);
+		check("总耗时均值同步给事件及最终结果", events.at(-1).totalMean === mean && result.metrics.totalMean === mean);
 		check("成功率不足 100%", result.metrics.successRate < 1, String(result.metrics.successRate));
 		check("整体判为不可用", result.ok === false, result.verdict.headline);
 		check("结论是不建议上生产", result.verdict.level === "bad" && result.verdict.headline.includes("不建议"));
 		check("失败原因被记录", result.stages.speed.failures.length >= 1, JSON.stringify(result.stages.speed.failures));
+	}
+
+	{
+		const failedBench = await startMockApi(0, (req, res, url, calls) => {
+			if (calls.chat <= 1) return false;
+			res.writeHead(503).end();
+			return true;
+		});
+		try {
+			const { result, events } = await silentProbe({ base: failedBench.base, rounds: 2 });
+			check("仅样本成功时测速平均总耗时为空", result.stages.sample.ok && !result.ok && result.stages.speed.totalMean === null && events.at(-1).totalMean === null && result.metrics.totalMean === null);
+		} finally { await failedBench.close(); }
+	}
+
+	section("目录失败和手填确认");
+	{
+		let list;
+		const gateway = await startMockApi(0, (req, res, url, calls) => {
+			if (!url.pathname.endsWith("/models")) return false;
+			list(req, res, url, calls);
+			return true;
+		});
+		const options = { base: gateway.base, rounds: 1, model: "Manual/Case-Sensitive", allowDirect: true };
+		try {
+			for (const status of [401, 403, 429, 500, 503, 400, 302]) {
+				list = (req, res) => res.writeHead(status).end(KEY);
+				const { result, events } = await silentProbe(options);
+				check("确认也不能绕过目录 HTTP " + status, !result.ok && !result.canRetryDirect && !result.stages.sample && gateway.calls.chat === 0 && !JSON.stringify({ result, events }).includes(KEY));
+			}
+			for (const data of ['{}', '{"data":[]}', '{"data":[{"id":null}]}', 'not JSON', '{"error":"denied","data":["fake"]}']) {
+				list = (req, res) => res.end(data);
+				const { result } = await silentProbe(options);
+				check("空或异常目录停止检测 " + data, !result.ok && !result.canRetryDirect && !result.stages.sample && gateway.calls.chat === 0);
+			}
+			list = (req, res) => res.writeHead(req.headers.authorization ? 401 : 404).end();
+			const denied = await silentProbe(options);
+			check("后续 404 不覆盖首次鉴权失败", denied.result.stages.auth.code === "MODEL_LIST_UNAUTHORIZED" && !denied.result.canRetryDirect && gateway.calls.chat === 0);
+			list = (req, res, url) => url.search ? res.writeHead(404).end() : res.end(JSON.stringify({ data: ["A"], has_more: true, last_id: "A" }));
+			const later = await silentProbe(options);
+			check("翻页时 404 不开放直接检测", !later.result.ok && !later.result.canRetryDirect && gateway.calls.chat === 0);
+			list = (req, res) => req.socket.destroy();
+			const closed = await silentProbe(options);
+			check("上游断开不开放直接检测", closed.result.stages.auth.code === "MODEL_LIST_NETWORK_ERROR" && !closed.result.canRetryDirect && gateway.calls.chat === 0);
+			list = () => {};
+			const timeout = await silentProbe({ ...options, timeout: 150 });
+			check("目录超时不开放直接检测", timeout.result.stages.auth.code === "MODEL_LIST_TIMEOUT" && !timeout.result.canRetryDirect && gateway.calls.chat === 0);
+			list = (req, res) => res.writeHead(405).end();
+			for (const changes of [{ model: " " }, { api: "unknown" }]) {
+				const { result } = await silentProbe({ ...options, ...changes });
+				check("直接检测需要明确模型与支持的协议 " + JSON.stringify(changes), !result.ok && !result.canRetryDirect && gateway.calls.chat === 0);
+			}
+			const unconfirmed = await silentProbe({ ...options, allowDirect: false });
+			check("目录 405 仅建议确认，未发送对话", !unconfirmed.result.ok && unconfirmed.result.canRetryDirect === true && gateway.calls.chat === 0);
+			const failed = await silentProbe({ ...options, model: "empty-model" });
+			check("直接检测无正文不能成功或测速", !failed.result.ok && !failed.result.stages.auth.ok && failed.result.stages.sample.empty && !failed.result.stages.speed && gateway.calls.chat === 1);
+			const ok = await silentProbe(options);
+			check("确认后实际对话和测速成功才通过", ok.result.ok && ok.result.stages.sample.ok && ok.result.stages.auth.direct && ok.result.stages.model === options.model && gateway.calls.chat === 3);
+		} finally { await gateway.close(); }
 	}
 
 	// ---------------------------------------------------------------- auth
