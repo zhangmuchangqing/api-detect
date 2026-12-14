@@ -58,7 +58,7 @@ Anthropic 体检请求为 `{base}/messages`，宿主 SDK 请求为 `{root}/v1/me
 
 ## 验证与演示
 
-运行 `npm test` 会依次执行原来的三个套件与新增快照、客户端交互和宿主适配 mock 套件。全部测试使用合成凭据与本地 mock API，不调用付费 API、不修改真实 profile。实际执行记录、独立审查和未覆盖项会随 PR 材料提供。
+运行 `npm test` 会依次执行六个套件：检测、客户端、路由、注册快照、注册客户端和宿主适配。全部测试使用合成凭据与本地 mock API，不调用付费 API、不修改真实 profile。实际执行记录、独立审查和未覆盖项会随 PR 材料提供。
 
 隔离安装验收使用 DSH 0.2.2-rc.5、Chrome、本地模拟 API 和合成凭据。先创建一个提供商，再对相同连接检测另一个模型，确认追加，重复检测已存在的模型，刷新页面后在「设置 → 模型」展开自定义设置并在模型选择器手动选择。应保留原模型与凭据引用，重复添加不写入。在明暗两种主题检查 320、390、768、1024、1440 px，在窄屏用 Tab 和 Enter 追加。自动化单元测试不覆盖真实布局。
 
@@ -82,6 +82,6 @@ IDs use the host's lowercase hyphen-separated identifier grammar without an extr
 
 Every probe parameter change, cancellation, rerun or profile switch invalidates an unused snapshot, even if a value is changed back. Names alone may be edited without testing again; pre-write name validation or conflict failures keep that snapshot usable for correction while old operation receipts remain idempotent. Unused snapshots expire after 15 minutes and keys are cleared by the next minute's cleanup. After submission, closing a view is not cancellation. Lost create/append responses trigger status reconciliation of the same operation; catalog failures retry only catalog verification. A full browser reload loses in-memory recovery identity: inspect Settings → Models before testing again. Credential/config persistence is not one atomic service transaction. The implementation never automatically deletes a credential after attempting a write: public APIs cannot keep reference inspection and deletion under one shared lock. Definite failures retain their credential/config stage code and may report `credentialRetained:true`; administrators must inspect orphaned resources through the Host credential service. Automatic orphan cleanup and operation recovery across Host restarts are not implemented.
 
-Use `npm test` for the original three suites and the new mock suites. For installed-UI verification, use an isolated Host and a local mock API. Create a provider, append a second verified model with the keyboard, check duplicate handling, reload, and confirm both models in Settings and the model picker. Check light and dark layouts at 320–1440 px.
+Use `npm test` for all six suites covering the probe, Client, routes, registration snapshots, registration UI, and Host integration. For installed-UI verification, use an isolated Host and a local mock API. Create a provider, append a second verified model with the keyboard, check duplicate handling, reload, and confirm both models in Settings and the model picker. Check light and dark layouts at 320–1440 px.
 
 **Open model settings** uses the optional Host capability `settingsNavigation.openSection('models')`, injected only when present, so it never replaces or occupies the Host launcher. Hosts without that capability — every current release — show the read-only **Settings → Models** instruction instead, and saving plus checking are unaffected.

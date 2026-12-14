@@ -13,19 +13,19 @@ node tests/run_client_tests.mjs  #  75 项：界面数据契约与文案契约
 node tests/run_route_tests.js    #  26 项：HTTP 路由、安全栅栏、NDJSON 流
 node tests/check_providers.mjs   # 供应商地址结构校验（加 --online 逐个探测）
 node tests/run_registration_tests.mjs         # 快照、资格、状态与路由兼容
-node tests/run_registration_client_tests.mjs  # Panel handlers、请求序列与双语反馈
+node tests/run_registration_client_tests.mjs  # Panel handlers、请求序列、双语反馈与更新检查
 node tests/run_provider_host_tests.mjs        # Host 适配、并发、部分失败和跨层协定
 ```
 
-`npm test` 会执行原三个套件和新增三个注册套件。新增检查全部使用合成凭据及
+`npm test` 会执行六个测试套件，涵盖检测、客户端、路由和注册适配。新增检查全部使用合成凭据及
 内存 Host/mock API，不改真实 profile，不调用付费 API。客户端 hook 驱动不是浏览器
 布局或实际焦点验证；涉及 UI 的交付还须在授权开发宿主检查真实主题、窄屏、键盘与
 模型选择器，并提供真实前后截图。缺少现场时必须记录未执行，不能用 mock 页面代替。
 注册能力及失败恢复边界见 [verified-provider.md](docs/verified-provider.md)。
 
-## 硬性约定：三个套件都要跑
+## 硬性约定：六个套件都要跑
 
-`tests/` 下有**三个**套件，各自覆盖不同层面。只跑一个就宣称「可以上线」是本项目
+`tests/` 下有**六个自动化套件**，各自覆盖不同层面。只跑一个就宣称「可以上线」是本项目
 真实犯过的错误，并且造成了假绿：
 
 > 给 `PRESETS` 加了 `.sort(...)` 后，测试里提取它的正则要求数组以 `];` 结尾，
@@ -40,6 +40,7 @@ node tests/run_provider_host_tests.mjs        # Host 适配、并发、部分失
 | `lib/client.js` | `run_client_tests.mjs` + `run_tests.js` |
 | `PRESETS` | **`run_client_tests.mjs`**（另外两个看不到它） |
 | 路由 / 安全栅栏 | `run_route_tests.js` |
+| 正式发布 | `npm test`（六个套件）+ `npm run check:providers` + `npm run check:package` + `npm run check:release` |
 
 ## 不要做的事
 
@@ -81,7 +82,7 @@ node tests/check_providers.mjs --online --only=xfeng,deepseek,nvidia
 
 ## 提交前
 
-- [ ] 三个套件全绿，且**确认输出里的「全部通过：N 项」数量没有突然变少**
+- [ ] 六个自动化套件全绿，且**确认输出里的「全部通过：N 项」数量没有突然变少**
 - [ ] 改动如果涉及界面，中英文文案都改（`zh` / `en` 两份字典）
 - [ ] 诊断结论要跟着证据走，不要替服务商下你并不知道的结论
 - [ ] 如果动了预设顺序，同步更新 `run_client_tests.mjs` 里的提取正则

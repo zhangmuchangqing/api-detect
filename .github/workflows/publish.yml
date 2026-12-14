@@ -1,0 +1,172 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tagged release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - name: Ensure annotated tag points to main
+        run: |
+          TAG_OBJECT_TYPE="$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")"
+          if [ "$TAG_OBJECT_TYPE" != tag ]; then
+            echo "::error::Release tags must be annotated Git tags."
+            exit 1
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Syntax checks
+        run: |
+          node --check lib/index.js
+          node --check lib/client.js
+          node --check lib/registration.js
+          node --check lib/provider-host.js
+          node --check lib/model-selection.js
+          node --check lib/probe-report.js
+          node --check lib/probe-sampling.js
+          node --check lib/probe-transport.js
+          node --check scripts/check-package.mjs
+          node --check scripts/check-release.mjs
+
+      - name: Test all suites
+        run: npm test
+
+      - name: Validate provider presets offline
+        run: npm run check:providers
+
+      - name: Check release identity and package contents
+        run: |
+          npm run check:release -- --tag "$GITHUB_REF_NAME"
+          npm run check:package
+
+      - name: Build the release archive once
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-package"
+          npm pack --json --pack-destination "$RUNNER_TEMP/npm-package" > "$RUNNER_TEMP/npm-package/package-info.json"
+          node -e 'const p=require(process.argv[1])[0]; if (!p?.filename || !p.integrity) process.exit(1); console.log(`${p.filename} ${p.integrity}`)' "$RUNNER_TEMP/npm-package/package-info.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/npm-package/*.tgz
+            ${{ runner.temp }}/npm-package/package-info.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish npm and GitHub Release
+    needs: verify
+    if: github.ref != 'refs/tags/v1.1.1'
+    runs-on: ubuntu-latest
+    environment:
+      name: npm-production
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package-${{ github.ref_name }}
+          path: ${{ runner.temp }}/npm-package
+
+      - name: Verify archive identity
+        id: package
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, readdirSync } from 'node:fs';
+          import { join } from 'node:path';
+          const dir = process.env.RUNNER_TEMP + '/npm-package';
+          const info = JSON.parse(readFileSync(join(dir, 'package-info.json'), 'utf8'))[0];
+          const tarballs = readdirSync(dir).filter((name) => name.endsWith('.tgz'));
+          const version = process.env.GITHUB_REF_NAME.slice(1);
+          if (info.name !== 'dsh-api-detect' || info.version !== version || tarballs.length !== 1 || info.filename !== tarballs[0]) {
+            throw new Error('Artifact package name, version, or archive filename does not match the release tag.');
+          }
+          console.log(`name=${info.name}`);
+          console.log(`version=${info.version}`);
+          console.log(`filename=${info.filename}`);
+          console.log(`integrity=${info.integrity}`);
+          NODE
+          echo "package_file=$(node -e 'console.log(require(process.env.RUNNER_TEMP + "/npm-package/package-info.json")[0].filename)')" >> "$GITHUB_OUTPUT"
+          echo "package_integrity=$(node -e 'console.log(require(process.env.RUNNER_TEMP + "/npm-package/package-info.json")[0].integrity)')" >> "$GITHUB_OUTPUT"
+
+      - name: Publish or safely resume npm publication
+        env:
+          PACKAGE_NAME: dsh-api-detect
+          PACKAGE_VERSION: ${{ github.ref_name }}
+          REGISTRY: https://registry.npmjs.org/
+        run: |
+          PACKAGE_VERSION="${PACKAGE_VERSION#v}"
+          PACKAGE_FILE="$RUNNER_TEMP/npm-package/${{ steps.package.outputs.package_file }}"
+          EXPECTED_INTEGRITY="${{ steps.package.outputs.package_integrity }}"
+          if npm view "$PACKAGE_NAME@$PACKAGE_VERSION" dist.integrity --json --registry="$REGISTRY" > "$RUNNER_TEMP/npm-integrity.json" 2> "$RUNNER_TEMP/npm-view-error.log"; then
+            REMOTE_INTEGRITY="$(node -e 'const x=require(process.argv[1]); console.log(typeof x === "string" ? x : "")' "$RUNNER_TEMP/npm-integrity.json")"
+            if [ "$REMOTE_INTEGRITY" != "$EXPECTED_INTEGRITY" ]; then
+              echo "The npm version already exists with different integrity; refusing to continue." >&2
+              exit 1
+            fi
+            echo "The exact archive is already published; continuing to repair or complete the GitHub Release."
+          else
+            if ! grep -q 'E404' "$RUNNER_TEMP/npm-view-error.log"; then
+              cat "$RUNNER_TEMP/npm-view-error.log" >&2
+              echo "npm registry lookup failed for a reason other than a missing version." >&2
+              exit 1
+            fi
+            npm publish "$PACKAGE_FILE" --access public --provenance --registry="$REGISTRY"
+          fi
+          npm view "$PACKAGE_NAME@$PACKAGE_VERSION" dist.integrity --json --registry="$REGISTRY" > "$RUNNER_TEMP/npm-integrity.json"
+          REMOTE_INTEGRITY="$(node -e 'const x=require(process.argv[1]); console.log(typeof x === "string" ? x : "")' "$RUNNER_TEMP/npm-integrity.json")"
+          if [ "$REMOTE_INTEGRITY" != "$EXPECTED_INTEGRITY" ]; then
+            echo "Published npm integrity does not match the verified archive." >&2
+            exit 1
+          fi
+
+      - name: Create checksum file
+        run: |
+          cd "$RUNNER_TEMP/npm-package"
+          sha256sum "${{ steps.package.outputs.package_file }}" > SHA256SUMS.txt
+
+      - name: Create or repair GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          PACKAGE_FILE="$RUNNER_TEMP/npm-package/${{ steps.package.outputs.package_file }}"
+          CHECKSUM_FILE="$RUNNER_TEMP/npm-package/SHA256SUMS.txt"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$PACKAGE_FILE" "$CHECKSUM_FILE" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$PACKAGE_FILE" "$CHECKSUM_FILE" \
+              --title "API 检测 $TAG" --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi

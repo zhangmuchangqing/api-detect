@@ -17,10 +17,20 @@ build/
 *.tgz
 *.zip
 
+# DSH 本地开发数据和证据
+.dsh/
+.evidence/
+.session-recovery/
+
 # 本地环境覆盖：不要把个人配置提交进仓库
 .env
 .env.*
 !.env.example
+.npmrc
+*.pem
+*.key
+*.pfx
+*.p12
 
 # 探测报告可能含地址与打码后的 Key，属于本地数据，不入库
 report*.txt

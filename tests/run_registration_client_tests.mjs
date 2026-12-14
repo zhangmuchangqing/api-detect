@@ -50,7 +50,14 @@ function harness(options = {}) {
 	vm.createContext(sandbox); vm.runInContext(source, sandbox);
 	const mod = spec.factory((name) => { assert.equal(name, "react"); return react; });
 	mod.apply({ locale: { register(_ns, dict) { dictionaries = dict; }, bind: () => (key) => options.lang === "en" ? dictionaries.en[key] || key : key },
-		inject: (names, fn) => { if (names[0] === "settingsNavigation" && options.settingsNavigation) { navigationDispose = fn({ settingsNavigation: options.settingsNavigation }); return navigationDispose; } },
+		inject: (names, fn) => {
+			if (names[0] === "settingsNavigation" && options.settingsNavigation) {
+				navigationDispose = fn({ settingsNavigation: options.settingsNavigation });
+				return navigationDispose;
+			}
+			if (names.join() === "remote,remote.pluginManager" && options.manager) return fn({ remote: { pluginManager: options.manager } });
+			if (names[0] === "pluginNavigation" && options.navigation) return fn({ pluginNavigation: options.navigation });
+		},
 		effect: (fn) => fn(), slots: { inject: (_seat, fn) => fn(), register: (opts, component) => { if (opts.name === "main") { Panel = component; panelInject = opts.inject?.() ?? {}; } return () => {}; } } });
 	function expand(node) {
 		if (node == null || typeof node !== "object") return node;
@@ -723,6 +730,96 @@ await test("successful save clears key and candidate list and shows actual teste
 	const h = await configured(); await fetchButton(h).props.onClick(); h.render(); await h.button("开始检测").props.onClick(); h.render();
 	await h.open(); await h.submit(); assert.equal(h.field("API Key").props.value, ""); assert.equal(h.field("模型名称").props.value, "verified-model");
 	assert.ok(!h.text().includes("已获取 3 个模型")); assert.ok(h.text().includes("模型已成功添加，可前往模型设置查看。"));
+});
+
+// Update checks use the plugin manager. They must not touch the API form or install anything.
+const plugin = { name: "dsh-api-detect", version: "1.1.1", update: "registry" };
+const remote = value => ({ ok: true, value });
+const listed = (versions = [], omitted = 0) => remote({ status: "listed", installed: plugin.version, versions, omitted });
+const release = { version: "1.2.0", bundle: true, prerelease: false };
+function updateHarness(listVersions, options = {}) {
+	const calls = [];
+	const manager = {
+		listBundles(...args) { calls.push(["bundles", ...args]); return remote([{ name: "other" }, options.bundle ?? plugin]); },
+		listVersions(...args) { calls.push(["versions", ...args]); return listVersions(); },
+		updateBundle() { calls.push(["unexpected install"]); },
+	};
+	const h = harness({ manager, ...options });
+	return { ...h, updates: calls, async check() { await h.button(options.lang === "en" ? "Check for updates" : "检查更新").props.onClick(); h.render(); } };
+}
+await test("updates are manual, select the newest eligible release and only open plugin details", async () => {
+	const opened = [];
+	const h = updateHarness(() => listed([
+		{ ...release, version: "2.0.0-rc.1", prerelease: true }, { ...release, version: "1.9.0", incompatible: {} },
+		{ ...release, version: "1.8.0", deprecated: "retired" }, { ...release, version: "1.7.0", bundle: false },
+		release, { ...release, version: "1.1.2" },
+	]), { navigation: { openBundle: name => opened.push(name) } });
+	await h.flush(); h.change(h.field("API Key"), "test-form-only");
+	assert.deepEqual(h.updates, []);
+	const requests = h.calls.length;
+	await h.check();
+	assert.match(h.text(), /当前版本 v1.1.1 · 可更新至 v1.2.0/);
+	assert.deepEqual(opened, []);
+	h.button("前往更新").props.onClick();
+	assert.deepEqual(opened, [plugin.name]);
+	assert.deepEqual(JSON.parse(JSON.stringify(h.updates)), [["bundles"], ["versions", plugin.name, {}]]);
+	assert.equal(h.calls.length, requests);
+	assert.equal(h.field("API Key").props.value, "test-form-only");
+});
+await test("updates compare unordered stable versions numerically", async () => {
+	const versions = ["1.1.2", "1.9.9", "1.10.0", "1.2.0", "1.10.1-rc.1", "01.11.0"];
+	const h = updateHarness(() => listed(versions.map(version => ({ ...release, version }))));
+	await h.check();
+	assert.match(h.text(), /可更新至 v1\.10\.0/);
+});
+await test("updates ignore malformed entries without losing a valid release", async () => {
+	const h = updateHarness(() => listed([
+		null, { ...release, version: ["3.0.0"] }, { ...release, version: "2.0.0", bundle: "false" }, release,
+	]));
+	await h.check();
+	assert.match(h.text(), /可更新至 v1\.2\.0/);
+});
+for (const [label, response, expected] of [
+	["current", listed(), "已是最新版本"],
+	["same version", listed([{ ...release, version: plugin.version }]), "未找到兼容的稳定版"],
+	["older versions", listed(["1.1.0", "1.0.99", "0.99.99"].map(version => ({ ...release, version }))), "未找到兼容的稳定版"],
+	["omitted", listed([], 1), "未找到兼容的稳定版"],
+	["incompatible", listed([{ ...release, incompatible: {} }]), "未找到兼容的稳定版"],
+	["network", remote({ status: "refused", problem: "network" }), "无法连接软件源"],
+	["missing", remote({ status: "refused", problem: "not-found" }), "软件源中未找到"],
+	["unsupported", remote({ status: "refused", problem: "not-updatable" }), "不支持在线检查"],
+	["error", { ok: false, error: { message: "private-error" } }, "检查失败"],
+	["changed installation", remote({ ...listed([release]).value, installed: "1.0.0" }), "检查失败"],
+]) await test("update result: " + label, async () => {
+	const h = updateHarness(() => response); await h.check();
+	assert.ok(h.text().includes(expected)); assert.ok(!h.text().includes("private-error"));
+	assert.ok(h.text().includes("请在「插件」中打开"));
+	h.button("收起").props.onClick(); h.render(); assert.ok(!h.text().includes(expected));
+});
+for (const [update, source, expected] of [[undefined, "link:example", "本地安装"], ["git", "git+https://example.test", "不支持在线检查"]]) {
+	await test("no registry request for " + source, async () => {
+		const h = updateHarness(null, { bundle: { ...plugin, source, update } }); await h.check();
+		assert.ok(h.text().includes(expected)); assert.deepEqual(h.updates, [["bundles"]]);
+	});
+}
+await test("updates tolerate older hosts and English fallback", async () => {
+	const h = updateHarness(null, { lang: "en", manager: undefined }); await h.check();
+	assert.match(h.text(), /Update checks are unavailable/); assert.match(h.text(), /Open API Detect in Plugins/);
+});
+await test("single update request, timeout, retry and late completion", async () => {
+	const first = deferred(); let count = 0;
+	const h = updateHarness(() => ++count === 1 ? first.promise : listed());
+	const pending = h.check(); await h.flush();
+	const busy = h.button("正在检查…"); assert.equal(busy.props["aria-disabled"], true);
+	await busy.props.onClick(); assert.equal(count, 1);
+	[...h.timers.values()].find(t => t.delay === 30000).fn(); h.render(); assert.match(h.text(), /检查超时/);
+	await h.check(); first.resolve(listed([release])); await pending;
+	assert.match(h.text(), /已是最新版本/); assert.equal(count, 2);
+});
+await test("unmount clears the update timer", async () => {
+	const wait = deferred(); const h = updateHarness(() => wait.promise);
+	const pending = h.button("检查更新").props.onClick(); await h.flush(); h.unmount();
+	assert.ok(![...h.timers.values()].some(t => t.delay === 30000)); wait.resolve(listed()); await pending;
 });
 
 console.log(`All ${cases} registration client cases passed.`);

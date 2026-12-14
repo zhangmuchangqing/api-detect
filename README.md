@@ -28,8 +28,11 @@ work, is it fast, how fast, how reliable.
   are kept for the current connection in memory. A verified model can also append to
   an exactly matching editable provider without replacing its key or existing models.
   Confirmation never changes your selection or defaults.
+- **Check for updates** shows the installed version. For npm installations, it also
+  shows the newest compatible stable update returned by DSH. Confirm installation
+  in the DSH plugin manager. Local and Git installs use their original source.
 
-The original three suites remain, alongside registration mock suites.
+Six automated test suites cover the probe engine, Client, routes, registration, and Host integration.
 MIT licensed. Check-only mode retains DeepSeek Harness ≥ 0.2.0-rc.2 compatibility;
 registration is capability-gated against the inspected 0.2.2-rc.5 host APIs.
 See [registration usage and compatibility](docs/verified-provider.md).
@@ -38,28 +41,9 @@ See [registration usage and compatibility](docs/verified-provider.md).
 
 ---
 
-## 界面
+## 界面预览
 
-工作台分为「基础服务配置」和「鉴权与模型配置」。支持跟随系统、浅色和深色外观。窄面板自动改为单列。以下截图保留旧版示例，实际布局和提示以工作台为准。
-
-![面板](assets/panel-form.png)
-
-**测完四个指标一目了然，失败时直接告诉你请求发出去没有。**
-
-> 卡在第四步：115 字节的请求正文已经发出去了，服务商连 HTTP 状态行都没回。
-
-![检测结果](assets/report-result.png)
-
-**Key 有效但被限流时，它会直说是限流，不会含糊成「调不动模型」。**
-
-![失败诊断](assets/report-failure.png)
-
-**三轮全被掐时，指标显示「—」而不是编一个数，失败原文也一并列出。**
-
-![全失败](assets/report-metrics.png)
-
-> 上面几张是在**免费额度**的服务商上测的，成功率没跑满——真实情况就是这样。
-> 指标不会为了好看去修饰，缺数据就写「—」。
+本次发布暂不附工作台截图：仓库里的旧图来自旧版界面，并包含真实服务商地址和调用结果。新版截图会在隔离环境中使用模拟服务及测试数据重新采集后再补充。
 
 ---
 
@@ -116,40 +100,57 @@ See [registration usage and compatibility](docs/verified-provider.md).
 
 ## 安装
 
-### 从本仓库（git clone 后链接安装，推荐）
+### DeepSeek Harness 插件管理器
+
+如果已下载本地 `.tgz` 安装包，解压后在「插件」页面添加包含 `package.json` 的 `package` 目录。若目标版本已在 npm 发布，可按以下步骤安装。
+
+1. 打开 DeepSeek Harness 的「插件」页面，选择添加已有插件。
+2. 输入 npm 包名：
+
+   ```text
+   dsh-api-detect
+   ```
+
+3. 安装并启用「API 检测」。
+
+### 检查更新
+
+在「API 检测工作台」顶部点击 **检查更新**，即可查看已安装版本。检查由你手动触发，不需要填写 API 地址或 Key。
+
+- **npm 安装**时，工作台通过 DSH 查询软件源，显示返回列表中比当前版本更新的最高兼容稳定版，跳过预发布版、已弃用版本和无效插件包。点击 **前往更新** 可打开 DSH 插件详情页，由你选择版本并确认安装。
+- **未找到兼容的稳定版** 表示本次返回的列表里没有合适的更新。若列表被截断，可到插件详情页核对。只有软件源明确返回空列表且没有省略版本时，工作台才显示「已是最新版本」。
+- **本地或 Git 安装**时，请通过原安装来源维护版本。工作台不会向 npm 发起版本查询。
+- 如果软件源连接失败或检查超时，点击 **检查更新** 即可重试。若宿主未提供相关能力，请在 DSH 的「插件」中手动打开「API 检测」。
+
+### GitHub 仓库安装
+
+也可将 [GitHub 仓库](https://github.com/zhangmuchangqing/api-detect)作为插件来源。Git 或本地链接安装适合开发和手动维护，更新方式取决于所用来源，不保证提供 npm 版本列表。
+
+### Windows 本地安装
+
+1. 双击 **`安装.bat`**（或先双击 `自检.bat` 跑一遍自检）。
+2. 等它显示「Installed」。
+3. **把 DeepSeek Harness 完全关掉，再重新打开。**
+4. 左侧栏多出一个 **「API 检测」**，点进去。
+
+卸载：双击 `卸载.bat`，再重启一次 Harness。
+
+> 安装脚本会自动寻找 DeepSeek Harness 的安装位置。如果它装在非常规目录，先设置 `DSH_CLI` 环境变量。
+
+### 开发者本地链接安装
 
 ```bash
 git clone https://github.com/zhangmuchangqing/api-detect.git
 dsh plugin --profile desktop add link:"<克隆到的目录>/api-detect"
 ```
 
-本项目不发布 npm 包（`package.json` 已标 `private`），从源码目录直接安装。
+`.bat` 只在 Windows 上用得。macOS / Linux 可将绝对目录传给 `dsh plugin --profile desktop add link:<目录>`。链接安装用于开发，不具备 npm 版本列表检查；修改源码后按宿主要求重新加载或重启。
 
-### Windows（图形化，不需要敲命令）
+### 从旧安装迁移
 
-1. 双击 **`安装.bat`**（或先双击 `自检.bat` 跑一遍自检）
-2. 等它显示「Installed」
-3. **把 DeepSeek Harness 完全关掉，再重新打开**
-4. 左侧栏多出一个 **「API 检测」**，点进去
+通过 GitHub 地址或本地目录安装的用户，需要自行切换到 npm 包，才可使用 npm 版本检查。迁移前备份 DSH profile，并记录当前插件来源。先在隔离 profile 验证移除旧插件后，服务商、已添加模型、默认模型及凭据是否保留；本项目不会主动删除宿主保存的服务商或凭据，但迁移保留行为尚未在所有 profile 类型中验证。
 
-卸载：双击 `卸载.bat`，再重启一次 Harness。
-
-> 安装脚本会自动寻找 DeepSeek Harness 的安装位置。如果它装在非常规目录，
-> 先设一个环境变量再运行：
-> `set DSH_CLI=D:\你的路径\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`
-
-### macOS / Linux / 任何地方
-
-`.bat` 只在 Windows 上用得。直接调 CLI 即可：
-
-```bash
-dsh plugin --profile desktop add link:"/绝对路径/dsh-api-detect"
-```
-
-装完同样需要**完全重启** DeepSeek Harness —— 插件是启动时加载的，不热更新。
-
-**前置条件**：DeepSeek Harness ≥ `0.2.0-rc.2`。安装前建议先跑一次 `自检.bat`
-（或 `node tests/run_tests.js` 等六个套件）。
+**前置条件**：DeepSeek Harness ≥ `0.2.0-rc.2`，Node.js ≥ 20。真实对话与测速可能产生费用。
 
 ---
 
@@ -230,23 +231,24 @@ node tests/check_providers.mjs --online --only=xfeng,deepseek,nvidia
 
 ```
 dsh-api-detect/
-├─ lib/index.js      宿主端：探测逻辑 + HTTP 路由
-├─ lib/client.js     前端：React 面板（手写 createElement，无构建步骤）
-├─ cordis.patch.yml  让插件出现在 Web 端插件名单里
-├─ tests/
-│  ├─ run_tests.js          129 项：探测逻辑、指标口径、各类故障
-│  ├─ run_client_tests.mjs   75 项：界面数据契约与文案契约
-│  ├─ run_route_tests.js     26 项：HTTP 路由、安全栅栏、NDJSON 流
-│  ├─ mock_api.js            测试用假服务端
-│  └─ check_providers.mjs    预设地址核对（离线结构 / 在线逐个探测）
+├─ lib/                宿主端探测逻辑、客户端和登记模块
+├─ locale/             插件管理器中文/英文展示元数据
+├─ docs/               功能兼容及发布维护文档
+├─ scripts/            安装包与版本一致性检查
+├─ tests/              六个自动化测试套件及供应商结构检查
+├─ .github/workflows/  CI 与正式标签发布工作流
+├─ cordis.patch.yml    让插件出现在 Web 端插件名单里
+├─ screenshots.json    当前为空；新版截图验收后再添加
 └─ 安装.bat / 卸载.bat / 自检.bat
 ```
 
 **跑测试（Node ≥ 20）：**
 
 ```bash
-npm test                    # 原三个套件 + 三个新增注册 mock 套件
+npm test                    # 六个自动化测试套件
 npm run check:providers     # 供应商预设结构校验
+npm run check:package       # npm 包文件清单与引用完整性
+npm run check:release       # 当前版本与 CHANGELOG 标题一致性
 ```
 
 无需 `npm install` —— 本插件零第三方依赖。

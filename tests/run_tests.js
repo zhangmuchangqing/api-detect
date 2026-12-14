@@ -7,6 +7,8 @@
  */
 
 import http from "node:http";
+import { summarize } from "../lib/probe-sampling.js";
+import { metricsFor } from "../lib/probe-report.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -154,6 +156,27 @@ try {
 	check("explainPhase done", explainPhase({ phase: "done" }).includes("正常吐字"));
 	check("explainPhase 未知返回空串", explainPhase({ phase: "nope" }) === "");
 	check("explainPhase undefined 不崩", explainPhase(undefined) === "");
+
+	section("模型选择与测速边界");
+	check("同一优先级的候选保留目录顺序", pickModel("", ["z", "qwen-z", "qwen-a"]).model === "qwen-z");
+	check("没有优先族时按字典序选择", pickModel("", ["z", "a", "embedding"]).model === "a");
+	check("拼写距离相同保留首个候选", nearestModelName("abc", ["xbc", "abb"]) === "xbc");
+	check("距离上限包含四次编辑", nearestModelName("abcdef", ["ab1234"]) === "ab1234");
+	check("五次编辑不再建议", nearestModelName("abcdef", ["a12345"]) === null);
+	{
+		const runs = [
+			{ ok: true, ttftMs: 700, totalMs: 800, tps: null },
+			{ ok: false, status: 429, totalMs: 2000, phase: "status" },
+			{ ok: true, ttftMs: 300, totalMs: 400, tps: 20 },
+		];
+		const speed = summarize(runs, 3);
+		const metrics = metricsFor(speed);
+		check("单块响应的首字参与中位数，空速率不参与", metrics.ttftMedian === 500 && metrics.tpsAvg === 20 && metrics.tpsMedian === 20);
+		check("失败请求只计入总次数及失败明细", metrics.totalMean === 600 && metrics.successRate === 2 / 3 && speed.failures[0].status === 429);
+		check("阈值边界和成功率评级", metrics.ttftGrade === "fair" && metrics.tpsGrade === "fair" && metrics.rateGrade === "bad");
+		const empty = metricsFor(summarize([runs[1]], 1));
+		check("全部失败没有耗时及速度样本", empty.totalMean === null && empty.ttftGrade === "none" && empty.tpsGrade === "none");
+	}
 
 	// ---------------------------------------------------------------- happy
 	section("健康线路");
