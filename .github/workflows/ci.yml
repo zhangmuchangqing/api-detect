@@ -62,6 +62,10 @@ jobs:
       - name: 发布标签场景回归
         run: node tests/run_release_check_tests.mjs
 
+      - name: 发布与恢复分支回归（离线）
+        if: runner.os == 'Linux'
+        run: bash tests/run_publish_tests.sh
+
       - name: 发布包内容和版本校验
         run: |
           npm run check:package

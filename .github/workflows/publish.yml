@@ -76,6 +76,11 @@ jobs:
       - name: Test all suites
         run: npm test
 
+      - name: Test release checks and npm recovery offline
+        run: |
+          node tests/run_release_check_tests.mjs
+          bash tests/run_publish_tests.sh
+
       - name: Validate provider presets offline
         run: npm run check:providers
 

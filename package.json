@@ -1,7 +1,7 @@
 {
   "name": "dsh-api-detect",
   "description": "在 DeepSeek Harness 中发现模型、检测 API 可用性、测量响应速度、诊断故障、添加已验证的模型并手动检查插件更新。",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "icon": "./icon.svg",
   "files": [
     "lib",

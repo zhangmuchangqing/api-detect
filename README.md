@@ -1,8 +1,10 @@
 # API 检测（DeepSeek Harness 插件）
 
-拿到一个陌生的 API 地址和 Key，不知道它到底能不能用、快不快？
-尤其是在薅**免费 API 池和中转站**的时候——今天还能跑、明天限流、后天突然降智，光看它回不回话根本分不清是哪一种。
-装上这个插件，在 Harness 左侧栏点一下 **「API 检测」**，填两项，点一下按钮，30 秒给你答案。
+在 DeepSeek Harness 里查看服务商提供的模型，测试真实对话、首字延迟、输出速度和成功率。检测通过后，可以将模型添加到 DSH。
+
+**快速安装**　在 DSH 的「插件」页添加 npm 包 [`dsh-api-detect`](https://www.npmjs.com/package/dsh-api-detect)，启用后从左侧栏打开「API 检测」。
+
+[安装与升级](#安装) · [使用方法](#怎么用) · [更新日志](CHANGELOG.md) · [离线包与校验文件](https://github.com/zhangmuchangqing/api-detect/releases/latest) · [发布维护指南](docs/releasing.md)
 
 ![图标](icon.svg)
 
@@ -38,12 +40,6 @@ registration is capability-gated against the inspected 0.2.2-rc.5 host APIs.
 See [registration usage and compatibility](docs/verified-provider.md).
 
 </details>
-
----
-
-## 界面预览
-
-本次发布暂不附工作台截图：仓库里的旧图来自旧版界面，并包含真实服务商地址和调用结果。新版截图会在隔离环境中使用模拟服务及测试数据重新采集后再补充。
 
 ---
 
@@ -100,33 +96,45 @@ See [registration usage and compatibility](docs/verified-provider.md).
 
 ## 安装
 
-### DeepSeek Harness 插件管理器
+需要 DeepSeek Harness ≥ `0.2.0-rc.2` 和 Node.js ≥ 20。检查更新还需要宿主提供插件版本查询功能。真实对话和测速可能产生费用。
 
-如果已下载本地 `.tgz` 安装包，解压后在「插件」页面添加包含 `package.json` 的 `package` 目录。若目标版本已在 npm 发布，可按以下步骤安装。
+### 使用 npm 包安装（推荐）
 
-1. 打开 DeepSeek Harness 的「插件」页面，选择添加已有插件。
-2. 输入 npm 包名：
+1. 打开 DSH 的「插件」页，选择添加已有插件，输入下面的包名。
 
    ```text
    dsh-api-detect
    ```
 
-3. 安装并启用「API 检测」。
+2. 核对包名和来源，确认安装并启用「API 检测」。如果 DSH 提示重启，请完全退出后重新打开。
+3. 在左侧栏打开「API 检测」，点击顶部的 **检查更新** 查看已安装版本。安装和检查更新都不需要填写模型 API Key。
 
-### 检查更新
+### 从 v1.2.0 升级到 v1.2.1
 
-在「API 检测工作台」顶部点击 **检查更新**，即可查看已安装版本。检查由你手动触发，不需要填写 API 地址或 Key。
+如果你用 npm 包安装了 v1.2.0，可以直接在 DSH 中更新，无需先卸载。
+
+1. 在工作台点击 **检查更新**。软件源已同步且宿主兼容时，会显示「当前版本 v1.2.0 · 可更新至 v1.2.1」。若已有更新的稳定版，工作台会优先显示它。
+2. 点击 **前往更新**，在 DSH 插件详情页选择目标版本并确认安装。仅检查或打开详情不会安装更新。
+3. 按 DSH 提示重新加载或重启。再次打开工作台，点击 **检查更新**，确认当前版本已变为 `v1.2.1` 或所选版本。
+
+### 没有看到预期的更新
+
+如果 [npm](https://www.npmjs.com/package/dsh-api-detect) 已显示新版，先在插件详情确认安装来源和当前版本。镜像同步可能有延迟，稍后再查。
 
 - **npm 安装**时，工作台通过 DSH 查询软件源，显示返回列表中比当前版本更新的最高兼容稳定版，跳过预发布版、已弃用版本和无效插件包。点击 **前往更新** 可打开 DSH 插件详情页，由你选择版本并确认安装。
 - **未找到兼容的稳定版** 表示本次返回的列表里没有合适的更新。若列表被截断，可到插件详情页核对。只有软件源明确返回空列表且没有省略版本时，工作台才显示「已是最新版本」。
 - **本地或 Git 安装**时，请通过原安装来源维护版本。工作台不会向 npm 发起版本查询。
 - 如果软件源连接失败或检查超时，点击 **检查更新** 即可重试。若宿主未提供相关能力，请在 DSH 的「插件」中手动打开「API 检测」。
 
+### 从 GitHub Release 安装本地包
+
+从[正式发布页](https://github.com/zhangmuchangqing/api-detect/releases)下载同一版本的 `dsh-api-detect-1.2.1.tgz` 和 `SHA256SUMS.txt`。在下载目录中用 PowerShell 执行 `Get-FileHash .\dsh-api-detect-1.2.1.tgz -Algorithm SHA256`，或在 Linux 上执行 `sha256sum -c SHA256SUMS.txt`。核对摘要一致后解压，在 DSH 的「插件」页添加包含 `package.json` 的 `package` 目录。保留该目录以供本地加载。
+
 ### GitHub 仓库安装
 
 也可将 [GitHub 仓库](https://github.com/zhangmuchangqing/api-detect)作为插件来源。Git 或本地链接安装适合开发和手动维护，更新方式取决于所用来源，不保证提供 npm 版本列表。
 
-### Windows 本地安装
+### Windows 源码安装（从仓库下载，npm 包不含脚本）
 
 1. 双击 **`安装.bat`**（或先双击 `自检.bat` 跑一遍自检）。
 2. 等它显示「Installed」。
@@ -150,7 +158,7 @@ dsh plugin --profile desktop add link:"<克隆到的目录>/api-detect"
 
 通过 GitHub 地址或本地目录安装的用户，需要自行切换到 npm 包，才可使用 npm 版本检查。迁移前备份 DSH profile，并记录当前插件来源。先在隔离 profile 验证移除旧插件后，服务商、已添加模型、默认模型及凭据是否保留；本项目不会主动删除宿主保存的服务商或凭据，但迁移保留行为尚未在所有 profile 类型中验证。
 
-**前置条件**：DeepSeek Harness ≥ `0.2.0-rc.2`，Node.js ≥ 20。真实对话与测速可能产生费用。
+确认备份可用后，在目标 profile 中移除旧来源，按上面的 npm 步骤重装，再核对模型、默认选择和插件版本。
 
 ---
 

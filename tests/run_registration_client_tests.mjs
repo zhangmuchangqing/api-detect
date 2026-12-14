@@ -766,6 +766,29 @@ await test("updates are manual, select the newest eligible release and only open
 	assert.equal(h.calls.length, requests);
 	assert.equal(h.field("API Key").props.value, "test-form-only");
 });
+await test("1.2.0 users can open the patch update and recheck after installation", async () => {
+	const opened = [];
+	for (const version of ["1.2.0", "1.2.1"]) {
+		const old = version === "1.2.0";
+		const versions = old ? [{ ...release, version: "1.2.1" }] : [];
+		const h = updateHarness(() => remote({ status: "listed", installed: version, versions, omitted: 0 }), {
+			bundle: { ...plugin, version }, navigation: { openBundle: name => opened.push(name) },
+		});
+		await h.check();
+		assert.ok(h.text().includes(`当前版本 v${version}`));
+		if (old) {
+			assert.ok(h.text().includes("可更新至 v1.2.1"));
+			assert.deepEqual(opened, []);
+			h.button("前往更新").props.onClick();
+		} else {
+			assert.ok(h.text().includes("已是最新版本"));
+			assert.doesNotMatch(h.text(), /前往更新/);
+		}
+		assert.deepEqual(opened, [plugin.name]);
+		assert.deepEqual(JSON.parse(JSON.stringify(h.updates)), [["bundles"], ["versions", plugin.name, {}]]);
+		h.unmount();
+	}
+});
 await test("updates compare unordered stable versions numerically", async () => {
 	const versions = ["1.1.2", "1.9.9", "1.10.0", "1.2.0", "1.10.1-rc.1", "01.11.0"];
 	const h = updateHarness(() => listed(versions.map(version => ({ ...release, version }))));

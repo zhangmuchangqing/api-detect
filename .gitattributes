@@ -23,3 +23,4 @@
 *.jpg  binary
 *.ico  binary
 *.zip  binary
+*.sh   text eol=lf
