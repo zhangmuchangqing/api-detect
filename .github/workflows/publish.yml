@@ -4,17 +4,29 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated release tag on main (vX.Y.Z)
+        required: true
+        type: string
 
 permissions: {}
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   verify:
     name: Verify tagged release
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
     permissions:
       contents: read
     steps:
@@ -22,19 +34,31 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure annotated tag points to main
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          # checkout can replace the runner's local tag with the event commit.
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG:refs/release/verified"
+          if [[ $(git cat-file -t refs/release/verified) != tag ]]; then
+            echo "::error::Release tags must be annotated Git tags."
+            exit 1
+          fi
+          commit=$(git rev-parse 'refs/release/verified^{commit}')
+          if [[ "$GITHUB_EVENT_NAME" == push && "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::The release tag no longer matches the push."
+            exit 1
+          fi
+          git merge-base --is-ancestor "$commit" origin/main
+          git checkout --detach "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org/
-
-      - name: Ensure annotated tag points to main
-        run: |
-          TAG_OBJECT_TYPE="$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")"
-          if [ "$TAG_OBJECT_TYPE" != tag ]; then
-            echo "::error::Release tags must be annotated Git tags."
-            exit 1
-          fi
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
       - name: Syntax checks
         run: |
@@ -57,7 +81,7 @@ jobs:
 
       - name: Check release identity and package contents
         run: |
-          npm run check:release -- --tag "$GITHUB_REF_NAME"
+          npm run check:release -- --tag "$RELEASE_TAG"
           npm run check:package
 
       - name: Build the release archive once
@@ -68,7 +92,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: npm-package-${{ github.ref_name }}
+          name: npm-package-${{ env.RELEASE_TAG }}
           path: |
             ${{ runner.temp }}/npm-package/*.tgz
             ${{ runner.temp }}/npm-package/package-info.json
@@ -78,7 +102,7 @@ jobs:
   publish:
     name: Publish npm and GitHub Release
     needs: verify
-    if: github.ref != 'refs/tags/v1.1.1'
+    if: (inputs.tag || github.ref_name) != 'v1.1.1'
     runs-on: ubuntu-latest
     environment:
       name: npm-production
@@ -88,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.verify.outputs.commit }}
 
       - uses: actions/setup-node@v4
         with:
@@ -97,7 +121,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: npm-package-${{ github.ref_name }}
+          name: npm-package-${{ env.RELEASE_TAG }}
           path: ${{ runner.temp }}/npm-package
 
       - name: Verify archive identity
@@ -109,7 +133,7 @@ jobs:
           const dir = process.env.RUNNER_TEMP + '/npm-package';
           const info = JSON.parse(readFileSync(join(dir, 'package-info.json'), 'utf8'))[0];
           const tarballs = readdirSync(dir).filter((name) => name.endsWith('.tgz'));
-          const version = process.env.GITHUB_REF_NAME.slice(1);
+          const version = process.env.RELEASE_TAG.slice(1);
           if (info.name !== 'dsh-api-detect' || info.version !== version || tarballs.length !== 1 || info.filename !== tarballs[0]) {
             throw new Error('Artifact package name, version, or archive filename does not match the release tag.');
           }
@@ -124,7 +148,7 @@ jobs:
       - name: Publish or safely resume npm publication
         env:
           PACKAGE_NAME: dsh-api-detect
-          PACKAGE_VERSION: ${{ github.ref_name }}
+          PACKAGE_VERSION: ${{ env.RELEASE_TAG }}
           REGISTRY: https://registry.npmjs.org/
         run: |
           PACKAGE_VERSION="${PACKAGE_VERSION#v}"
@@ -161,7 +185,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="$GITHUB_REF_NAME"
+          TAG="$RELEASE_TAG"
           PACKAGE_FILE="$RUNNER_TEMP/npm-package/${{ steps.package.outputs.package_file }}"
           CHECKSUM_FILE="$RUNNER_TEMP/npm-package/SHA256SUMS.txt"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
