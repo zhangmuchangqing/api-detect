@@ -4,6 +4,7 @@ import vm from "node:vm";
 import { webcrypto } from "node:crypto";
 
 const source = fs.readFileSync(new URL("../lib/client.js", import.meta.url), "utf8");
+const iconSource = fs.readFileSync(new URL("../icon.svg", import.meta.url), "utf8");
 const cap = () => ({ ok: true, available: true, profile: "test-profile", protocols: ["openai-completions"] });
 const result = () => ({ ok: true, stages: { sample: { ok: true } }, verdict: { level: "good", headline: "OK" }, registration: {
 	token: "server-snapshot-token", profile: "test-profile", baseURL: "https://example.test/v1", protocol: "openai-completions", modelId: "verified-model", expiresAt: Date.now() + 60000,
@@ -843,6 +844,28 @@ await test("unmount clears the update timer", async () => {
 	const wait = deferred(); const h = updateHarness(() => wait.promise);
 	const pending = h.button("检查更新").props.onClick(); await h.flush(); h.unmount();
 	assert.ok(![...h.timers.values()].some(t => t.delay === 30000)); wait.resolve(listed()); await pending;
+});
+await test("header uses the packaged project icon and a safe GitHub Star link", async () => {
+	const h = harness();
+	const brand = h.nodes().find((node) => node.type === "svg" && node.props["data-project-icon"] === "api-detect");
+	assert.ok(brand, "project icon is rendered");
+	assert.equal(brand.props.viewBox, "0 0 16 16");
+	for (const part of brand.children.filter((node) => node.type === "path")) assert.ok(iconSource.includes(part.props.d), "icon path matches icon.svg");
+	assert.ok(brand.children.some((node) => node.type === "circle" && node.props.cx === 8 && node.props.cy === 9.4));
+	const link = h.nodes().find((node) => node.type === "a" && node.props.className?.includes("dshap-github-star"));
+	assert.ok(link, "GitHub Star link is rendered");
+	assert.equal(link.props.href, "https://github.com/zhangmuchangqing/api-detect");
+	assert.equal(link.props.target, "_blank");
+	assert.equal(link.props.rel, "noopener noreferrer");
+	assert.match(link.props["aria-label"], /GitHub/);
+	assert.match(link.props.title, /GitHub/);
+	assert.ok(h.nodes(link).some((node) => node.props["data-github-icon"] === "true"));
+	assert.ok(h.text().includes("Star on GitHub"));
+	h.unmount();
+	const english = harness({ lang: "en" });
+	const englishLink = english.nodes().find((node) => node.type === "a" && node.props.className?.includes("dshap-github-star"));
+	assert.match(englishLink.props["aria-label"], /Open the API Detect repository on GitHub/);
+	english.unmount();
 });
 
 console.log(`All ${cases} registration client cases passed.`);

@@ -109,13 +109,13 @@ See [registration usage and compatibility](docs/verified-provider.md).
 2. 核对包名和来源，确认安装并启用「API 检测」。如果 DSH 提示重启，请完全退出后重新打开。
 3. 在左侧栏打开「API 检测」，点击顶部的 **检查更新** 查看已安装版本。安装和检查更新都不需要填写模型 API Key。
 
-### 从 v1.2.0 升级到 v1.2.1
+### 升级已安装的 npm 版本
 
-如果你用 npm 包安装了 v1.2.0，可以直接在 DSH 中更新，无需先卸载。
+如果你通过 npm 安装了 v1.2.0 或更新版本，可以直接在 DSH 中更新，无需先卸载。
 
-1. 在工作台点击 **检查更新**。软件源已同步且宿主兼容时，会显示「当前版本 v1.2.0 · 可更新至 v1.2.1」。若已有更新的稳定版，工作台会优先显示它。
+1. 在工作台点击 **检查更新**。例如，你安装的是 v1.2.1，且软件源已同步、宿主兼容时，会显示「当前版本 v1.2.1 · 可更新至 v1.2.2」。若已有更新的兼容稳定版，工作台会优先显示它。
 2. 点击 **前往更新**，在 DSH 插件详情页选择目标版本并确认安装。仅检查或打开详情不会安装更新。
-3. 按 DSH 提示重新加载或重启。再次打开工作台，点击 **检查更新**，确认当前版本已变为 `v1.2.1` 或所选版本。
+3. 按 DSH 提示重新加载或重启。再次打开工作台，点击 **检查更新**，核对当前版本。如果更新到 v1.2.2 或更高，可在工作台标题栏找到 **Star on GitHub**。
 
 ### 没有看到预期的更新
 
@@ -128,7 +128,7 @@ See [registration usage and compatibility](docs/verified-provider.md).
 
 ### 从 GitHub Release 安装本地包
 
-从[正式发布页](https://github.com/zhangmuchangqing/api-detect/releases)下载同一版本的 `dsh-api-detect-1.2.1.tgz` 和 `SHA256SUMS.txt`。在下载目录中用 PowerShell 执行 `Get-FileHash .\dsh-api-detect-1.2.1.tgz -Algorithm SHA256`，或在 Linux 上执行 `sha256sum -c SHA256SUMS.txt`。核对摘要一致后解压，在 DSH 的「插件」页添加包含 `package.json` 的 `package` 目录。保留该目录以供本地加载。
+从[正式发布页](https://github.com/zhangmuchangqing/api-detect/releases)下载所选版本的 `.tgz` 和同一发布页的 `SHA256SUMS.txt`。例如，下载 v1.2.2 后，在下载目录中用 PowerShell 执行 `Get-FileHash .\dsh-api-detect-1.2.2.tgz -Algorithm SHA256`，或在 Linux 上执行 `sha256sum -c SHA256SUMS.txt`。核对摘要一致后解压，在 DSH 的「插件」页添加包含 `package.json` 的 `package` 目录。保留该目录以供本地加载。
 
 ### GitHub 仓库安装
 
