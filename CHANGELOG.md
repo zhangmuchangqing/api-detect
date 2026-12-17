@@ -4,7 +4,7 @@
 
 ## [1.2.2] — 2026-12-17
 
-### 新增 / Added
+### 优化 / Changed
 
 - 工作台和侧栏统一使用项目图标。工作台的「Star on GitHub」会打开 GitHub 仓库，登录后可在 GitHub 点 Star，插件不会代点或索取 GitHub 凭据。
 

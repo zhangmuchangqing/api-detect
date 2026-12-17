@@ -34,26 +34,38 @@ function check_case() (
     waits=$((waits + 1))
     if (( waits > 10 )); then exit 2; fi
   }
+  function lookup_error() {
+    printf '{"error":{"code":"%s","detail":"%s"}}\n' "$1" "${2:-}"
+    printf 'npm error code %s\n' "$1" >&2
+    if [[ -n ${2:-} ]]; then printf 'npm error %s\n' "$2" >&2; fi
+  }
   function npm() {
     printf '%s ' "$1" >> "$RUNNER_TEMP/calls"
     case "$1" in
       view)
         views=$((views + 1))
         [[ "$*" == "view $fixture_name@$fixture_version dist.integrity --json --registry=$REGISTRY" ]] || return 2
-        if [[ "$scenario" == offline ]]; then echo 'EAI_AGAIN' >&2; return 1; fi
-        if [[ "$scenario" == resume_delayed ]]; then
-          if (( views == 2 )); then echo 'npm error code E404' >&2; return 1; fi
+        case "$scenario" in
+          offline) lookup_error EAI_AGAIN; return 1 ;;
+          forbidden_pre) lookup_error E403 'upstream diagnostic references E404'; return 1 ;;
+          malformed_pre) echo 'not-json'; echo 'npm error code E404' >&2; return 1 ;;
+        esac
+        if [[ "$scenario" == resume_delayed || "$scenario" == forbidden_post ]]; then
+          if (( views == 2 )); then
+            if [[ "$scenario" == forbidden_post ]]; then lookup_error E403 'upstream diagnostic references E404'; else lookup_error E404; fi
+            return 1
+          fi
         elif [[ "$scenario" != existing && "$scenario" != conflict && ! -e "$RUNNER_TEMP/published" ]]; then
-          echo 'npm error code E404' >&2; return 1
+          lookup_error E404; return 1
         fi
         case "$scenario" in
           delayed|timeout|late_conflict)
             if [[ "$scenario" == timeout ]] || (( waits < 2 )); then
-              echo 'npm error code E404' >&2; return 1
+              lookup_error E404; return 1
             fi
             if [[ "$scenario" == late_conflict ]]; then echo '"sha512-other"'; return 0; fi
             ;;
-          forbidden) echo 'npm error code E403' >&2; return 1 ;;
+          forbidden) lookup_error E403; return 1 ;;
         esac
         if [[ "$scenario" == conflict || "$scenario" == changed ]]; then echo '"sha512-other"'; else echo '"sha512-expected"'; fi
         ;;
@@ -99,3 +111,6 @@ verify late_conflict 1 'view publish view sleep(30) view sleep(30) view'
 verify forbidden 1 'view publish view'
 verify timeout 1 "view publish view$(printf ' sleep(30) view%.0s' {1..10})"
 verify resume_delayed 0 'view view sleep(30) view' 1
+verify forbidden_pre 1 'view'
+verify forbidden_post 1 'view view'
+verify malformed_pre 1 'view'
