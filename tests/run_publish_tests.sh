@@ -21,19 +21,40 @@ console.log(block.replace(/^          /gm, '')
   .replace('${{ steps.package.outputs.package_file }}', 'fixture.tgz')
   .replace('${{ steps.package.outputs.package_integrity }}', 'sha512-expected'));
 NODE
+readonly fixture_name=dsh-api-detect
+fixture_version=$(node -p "require('./package.json').version")
+readonly fixture_version
 function check_case() (
   set -euo pipefail
   scenario=$1
-  PACKAGE_NAME=dsh-api-detect PACKAGE_VERSION=v1.2.1 REGISTRY=https://registry.invalid/
+  PACKAGE_NAME=$fixture_name PACKAGE_VERSION=v$fixture_version REGISTRY=https://registry.invalid/
+  local waits=0 views=0
+  function sleep() {
+    printf 'sleep(%s) ' "$*" >> "$RUNNER_TEMP/calls"
+    waits=$((waits + 1))
+    if (( waits > 10 )); then exit 2; fi
+  }
   function npm() {
     printf '%s ' "$1" >> "$RUNNER_TEMP/calls"
     case "$1" in
       view)
-        [[ "$*" == "view $PACKAGE_NAME@1.2.1 dist.integrity --json --registry=$REGISTRY" ]] || return 2
+        views=$((views + 1))
+        [[ "$*" == "view $fixture_name@$fixture_version dist.integrity --json --registry=$REGISTRY" ]] || return 2
         if [[ "$scenario" == offline ]]; then echo 'EAI_AGAIN' >&2; return 1; fi
-        if [[ "$scenario" == missing || "$scenario" == changed || "$scenario" == rejected ]]; then
-          if [[ ! -e "$RUNNER_TEMP/published" ]]; then echo 'E404' >&2; return 1; fi
+        if [[ "$scenario" == resume_delayed ]]; then
+          if (( views == 2 )); then echo 'npm error code E404' >&2; return 1; fi
+        elif [[ "$scenario" != existing && "$scenario" != conflict && ! -e "$RUNNER_TEMP/published" ]]; then
+          echo 'npm error code E404' >&2; return 1
         fi
+        case "$scenario" in
+          delayed|timeout|late_conflict)
+            if [[ "$scenario" == timeout ]] || (( waits < 2 )); then
+              echo 'npm error code E404' >&2; return 1
+            fi
+            if [[ "$scenario" == late_conflict ]]; then echo '"sha512-other"'; return 0; fi
+            ;;
+          forbidden) echo 'npm error code E403' >&2; return 1 ;;
+        esac
         if [[ "$scenario" == conflict || "$scenario" == changed ]]; then echo '"sha512-other"'; else echo '"sha512-expected"'; fi
         ;;
       publish)
@@ -60,6 +81,10 @@ function verify() {
     cat "$RUNNER_TEMP/log" >&2
     exit 1
   fi
+  if [[ $result == 0 ]] && ! grep -Fxq "Verified npm integrity for $fixture_name@$fixture_version after ${4:-0} retries." "$RUNNER_TEMP/log"; then
+    echo "FAIL $1: incorrect retry count" >&2
+    exit 1
+  fi
   rm -f "$RUNNER_TEMP"/{calls,log,published,npm-integrity.json,npm-view-error.log}
   echo "PASS $1: $calls (exit=$result)"
 }
@@ -69,3 +94,8 @@ verify conflict 1 'view'
 verify offline 1 'view'
 verify rejected 1 'view publish'
 verify changed 1 'view publish view'
+verify delayed 0 'view publish view sleep(30) view sleep(30) view' 2
+verify late_conflict 1 'view publish view sleep(30) view sleep(30) view'
+verify forbidden 1 'view publish view'
+verify timeout 1 "view publish view$(printf ' sleep(30) view%.0s' {1..10})"
+verify resume_delayed 0 'view view sleep(30) view' 1

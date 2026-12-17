@@ -174,12 +174,29 @@ jobs:
             fi
             npm publish "$PACKAGE_FILE" --access public --provenance --registry="$REGISTRY"
           fi
-          npm view "$PACKAGE_NAME@$PACKAGE_VERSION" dist.integrity --json --registry="$REGISTRY" > "$RUNNER_TEMP/npm-integrity.json"
+          # The registry can accept an upload before the version is visible to readers.
+          retries=0
+          max_retries=10
+          until npm view "$PACKAGE_NAME@$PACKAGE_VERSION" dist.integrity --json --registry="$REGISTRY" > "$RUNNER_TEMP/npm-integrity.json" 2> "$RUNNER_TEMP/npm-view-error.log"; do
+            if ! grep -qw 'E404' "$RUNNER_TEMP/npm-view-error.log"; then
+              cat "$RUNNER_TEMP/npm-view-error.log" >&2
+              exit 1
+            fi
+            if (( retries >= max_retries )); then
+              cat "$RUNNER_TEMP/npm-view-error.log" >&2
+              echo "Timed out waiting for $PACKAGE_NAME@$PACKAGE_VERSION. Check npm integrity before rerunning this job." >&2
+              exit 1
+            fi
+            retries=$((retries + 1))
+            echo "$PACKAGE_NAME@$PACKAGE_VERSION is not visible on npm yet (E404). Retrying in 30s ($retries/$max_retries)."
+            sleep 30
+          done
           REMOTE_INTEGRITY="$(node -e 'const x=require(process.argv[1]); console.log(typeof x === "string" ? x : "")' "$RUNNER_TEMP/npm-integrity.json")"
           if [ "$REMOTE_INTEGRITY" != "$EXPECTED_INTEGRITY" ]; then
             echo "Published npm integrity does not match the verified archive." >&2
             exit 1
           fi
+          echo "Verified npm integrity for $PACKAGE_NAME@$PACKAGE_VERSION after $retries retries."
 
       - name: Create checksum file
         run: |
